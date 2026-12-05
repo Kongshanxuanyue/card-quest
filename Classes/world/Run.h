@@ -1,0 +1,98 @@
+#pragma once
+
+// ============================================================================
+// 主责：B（冒险与地图）
+// 范围：跨模块方法签名固定；B 内部方法、RunPlayer、kFloorCount 和私有实现可自由调整。
+// 内部类型放在 RunInternal.h，其他模块不需要 include。
+// 注意：TakeReward 内部自动推进楼层，外部不要重复推进。
+// ============================================================================
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "content/Types.h"
+
+namespace core {
+
+// B 内部类型，定义在 RunInternal.h
+struct RunPlayer;
+
+// 共享结构：战斗后的遗物奖励（卡牌奖励走 RollReward）
+struct LootDrop {
+  std::string relic;
+};
+
+// 共享结构：地图上的一个节点
+struct MapNode {
+  NodeType type = NodeType::kBattle;
+  std::string enemy_id;
+};
+
+// 一局冒险：种子、地图、玩家、奖励、路线投票
+class Run {
+ public:
+  static Run& Get();
+  ~Run();
+
+  // ---- 跨模块：其他模块会调用，签名固定 ----
+
+  void NewGame(CharacterId id, unsigned seed = 0);
+  void NewCoopGame(CharacterId host, unsigned seed = 0);
+  void SetCharacter(int player_index, CharacterId id);
+  void Reset();
+
+  unsigned seed() const;
+  unsigned last_seed() const;
+
+  int floor() const;
+  bool boss_floor() const;
+
+  const MapNode& CurrentEnemy() const;
+
+  void SetHp(int player_index, int hp);
+
+  // 把当前玩家状态转成 Battle::Setup 需要的格式
+  std::vector<PlayerSetup> MakeSetups() const;
+
+  // 每个玩家各自摇三张牌
+  std::vector<std::vector<int>> RollReward();
+  // 幂等：已经摇过就返回原结果，用于重发奖励界面
+  std::vector<std::vector<int>> EnsureReward();
+  // 传 -1 表示跳过；内部会推进楼层
+  void TakeReward(int host_index, int client_index);
+
+  // 战斗后每个玩家获得一个遗物（自动加入状态，LootDrop 只用于显示）
+  std::vector<LootDrop> RollLoot();
+  const std::vector<LootDrop>& last_loot() const;
+
+  // A 生成奖励消息用，格式见 docs/接口契约.md 4.6
+  std::string SerializeReward() const;
+
+  // ---- B 内部：只有地图场景用，可自由调整 ----
+
+  int floor_count() const;
+  const std::vector<std::vector<MapNode>>& map() const;
+  const std::vector<RunPlayer>& players() const;
+
+  void ChooseNode(int index);
+  int chosen_node() const;
+  int arrived_node() const;
+  bool CanEnterNode(int index) const;
+  NodeType current_node_type() const;
+
+  void SetVote(int index);
+  int vote_node() const;
+
+  // 生成地图消息，格式见 docs/接口契约.md 4.5
+  std::string SerializeMap() const;
+
+ private:
+  Run();
+
+  // 实现区：不属于契约，B 可自由调整。
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace core

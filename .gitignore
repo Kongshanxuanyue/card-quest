@@ -1,0 +1,27 @@
+# 构建产物
+build/
+bin/
+Debug/
+Release/
+out/
+
+# Windows / Visual Studio
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.obj
+*.exp
+*.suo
+*.user
+*.sln
+*.vcxproj*
+.vs/
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
