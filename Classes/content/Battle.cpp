@@ -1,0 +1,84 @@
+#include "Battle.h"
+
+#include <cstddef>
+#include <memory>
+
+#include "BattleInternal.h"
+
+namespace core {
+
+Player::Player(const PlayerSetup& setup, unsigned seed)
+    : id_(setup.id),
+      name_(setup.name),
+      hp_(setup.hp),
+      max_hp_(setup.max_hp),
+      relics_(setup.relics),
+      deck_(setup.deck, seed) {}
+
+CharacterId Player::id() const {
+  return id_;
+}
+
+const std::string& Player::name() const {
+  return name_;
+}
+
+int Player::hp() const {
+  return hp_;
+}
+
+int Player::max_hp() const {
+  return max_hp_;
+}
+
+const std::vector<std::string>& Player::relics() const {
+  return relics_;
+}
+
+std::size_t Player::DrawPileCount() const {
+  return deck_.DrawCount();
+}
+
+struct Battle::Impl {
+  std::vector<Player> players;
+  std::string enemy_id;
+  unsigned seed = 0;
+};
+
+Battle::Battle() : impl_(std::make_unique<Impl>()) {}
+
+Battle::~Battle() = default;
+
+void Battle::Setup(const std::vector<PlayerSetup>& players,
+                   const std::string& enemy_id, unsigned seed) {
+  // 契约只接受单机或双人联机。无效人数保留原有战斗状态。
+  if (players.empty() || players.size() > 2) {
+    return;
+  }
+
+  auto next = std::make_unique<Impl>();
+  next->enemy_id = enemy_id;
+  next->seed = seed;
+  next->players.reserve(players.size());
+
+  // 玩家按席位顺序创建。每个席位有自己的牌堆和可复现的种子。
+  unsigned player_seed = seed;
+  for (const PlayerSetup& setup : players) {
+    next->players.emplace_back(setup, player_seed);
+    ++player_seed;
+  }
+  impl_.swap(next);
+}
+
+int Battle::player_count() const {
+  return static_cast<int>(impl_->players.size());
+}
+
+Player* Battle::GetPlayer(int index) {
+  if (index < 0 || index >= player_count()) {
+    return nullptr;
+  }
+  return &impl_->players[static_cast<std::size_t>(index)];
+}
+
+}  // namespace core
