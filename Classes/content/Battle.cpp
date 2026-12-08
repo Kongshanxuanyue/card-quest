@@ -7,6 +7,11 @@
 #include "BattleInternal.h"
 
 namespace core {
+namespace {
+
+constexpr std::size_t kOpeningHandSize = 5;
+
+}  // namespace
 
 Player::Player(const PlayerSetup& setup, unsigned seed)
     : id_(setup.id),
@@ -58,6 +63,7 @@ struct Battle::Impl {
   std::vector<Player> players;
   std::string enemy_id;
   unsigned seed = 0;
+  bool started = false;
 };
 
 Battle::Battle() : impl_(std::make_unique<Impl>()) {}
@@ -83,6 +89,20 @@ void Battle::Setup(const std::vector<PlayerSetup>& players,
     ++player_seed;
   }
   impl_.swap(next);
+}
+
+void Battle::Start() {
+  if (impl_->started || impl_->players.empty()) {
+    return;
+  }
+
+  for (Player& player : impl_->players) {
+    const std::size_t hand_count = player.hand().size();
+    if (hand_count < kOpeningHandSize) {
+      player.DrawToHand(kOpeningHandSize - hand_count);
+    }
+  }
+  impl_->started = true;
 }
 
 int Battle::player_count() const {
