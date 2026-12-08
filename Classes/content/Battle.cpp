@@ -50,10 +50,10 @@ std::size_t Player::DrawPileCount() const {
 }
 
 void Player::DrawToHand(std::size_t count) {
-  const std::size_t draw_count = std::min(count, deck_.DrawCount());
+  const std::size_t available = deck_.DrawCount() + deck_.DiscardCount();
   // 先给手牌腾位置，再从抽牌堆移走卡牌。
-  hand_.reserve(hand_.size() + draw_count);
-  const std::vector<int> drawn = deck_.Draw(draw_count);
+  hand_.reserve(hand_.size() + std::min(count, available));
+  const std::vector<int> drawn = deck_.Draw(count);
   for (int card_id : drawn) {
     hand_.push_back(card_id);
   }
