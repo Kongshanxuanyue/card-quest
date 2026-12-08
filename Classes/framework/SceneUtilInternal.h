@@ -6,10 +6,16 @@
 // ============================================================================
 
 #include <functional>
+#include <string>
 
 #include "cocos2d.h"
 
 namespace uiutil {
+
+// 菜单和奖励页共用的宽按钮。调用方传入中心点和宽度，底板与点击范围会一起对齐。
+cocos2d::MenuItemLabel* MakePanelButton(cocos2d::Node* parent, const std::string& text,
+                                        cocos2d::Vec2 center, float width, cocos2d::Color4B color,
+                                        const std::function<void()>& action);
 
 // 小卡牌按钮（奖励三选一）
 cocos2d::MenuItemLabel* MakeCardButton(cocos2d::Node* parent, int card_id,
@@ -21,4 +27,4 @@ cocos2d::MenuItemLabel* MakeHitArea(cocos2d::Node* parent, const cocos2d::Size& 
                                     const cocos2d::Vec2& center,
                                     const std::function<void()>& on_click);
 
-}  // namespace uiutil
+}  // uiutil 命名空间

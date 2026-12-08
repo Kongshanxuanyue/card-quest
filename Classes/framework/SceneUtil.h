@@ -35,4 +35,4 @@ cocos2d::MenuItemLabel* MakeBigCardButton(cocos2d::Node* parent, int card_id,
                                           const std::function<void()>& on_click, bool enabled,
                                           const std::string& extra);
 
-}  // namespace uiutil
+}  // uiutil 命名空间

@@ -6,10 +6,17 @@
 // ============================================================================
 
 #include <string>
+#include <vector>
+#include "Types.h"
 
 namespace core {
+
+struct CardDef;
+// 牌册按角色列出所有可用牌种，每种只列一次。选人时显示的初始牌组则按实际份数统计。
+std::vector<int> CharacterCardIds(CharacterId id);
+std::string CardEffectText(const CardDef& card);
 
 // 卡面文字：名称、费用和描述。描述文本由 D 自己维护，不放进 CardDef。
 std::string CardText(int id);
 
-}  // namespace core
+}  // core 命名空间
