@@ -19,7 +19,9 @@ class Player {
   int hp() const;
   int max_hp() const;
   const std::vector<std::string>& relics() const;
+  const std::vector<int>& hand() const;
   std::size_t DrawPileCount() const;
+  void DrawToHand(std::size_t count);
 
  private:
   CharacterId id_;
@@ -28,6 +30,7 @@ class Player {
   int max_hp_;
   std::vector<std::string> relics_;
   BattleDeck deck_;
+  std::vector<int> hand_;
 };
 
 }  // namespace core

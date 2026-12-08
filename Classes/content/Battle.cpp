@@ -1,5 +1,6 @@
 #include "Battle.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 
@@ -35,8 +36,22 @@ const std::vector<std::string>& Player::relics() const {
   return relics_;
 }
 
+const std::vector<int>& Player::hand() const {
+  return hand_;
+}
+
 std::size_t Player::DrawPileCount() const {
   return deck_.DrawCount();
+}
+
+void Player::DrawToHand(std::size_t count) {
+  const std::size_t draw_count = std::min(count, deck_.DrawCount());
+  // 先给手牌腾位置，再从抽牌堆移走卡牌。
+  hand_.reserve(hand_.size() + draw_count);
+  const std::vector<int> drawn = deck_.Draw(draw_count);
+  for (int card_id : drawn) {
+    hand_.push_back(card_id);
+  }
 }
 
 struct Battle::Impl {
