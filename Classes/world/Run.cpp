@@ -31,6 +31,7 @@ struct Run::Impl {
   int floor = 0;
   bool cooperative = false;
   std::vector<RunPlayer> players;
+  std::vector<std::vector<MapNode>> map;
 
   void Start(CharacterId host, unsigned requested_seed, bool coop) {
     Impl next;
@@ -38,6 +39,27 @@ struct Run::Impl {
                                     : requested_seed;
     next.last_seed = next.seed;
     next.cooperative = coop;
+    std::mt19937 random(next.seed);
+    next.map.reserve(kFloorCount);
+    for (int floor_index = 0; floor_index < kFloorCount; ++floor_index) {
+      const auto candidates = EnemyIdsForFloor(floor_index);
+      // 缺少候选时保留原来的冒险状态，避免启动只有部分楼层的一局。
+      if (candidates.empty()) {
+        return;
+      }
+
+      const bool boss = floor_index == kFloorCount - 1;
+      const NodeType type = boss ? NodeType::kBoss : NodeType::kBattle;
+      const std::size_t node_count = boss ? 1 : 3;
+      std::uniform_int_distribution<std::size_t> pick(0, candidates.size() - 1);
+      next.map.emplace_back();
+      auto& nodes = next.map.back();
+      nodes.reserve(node_count);
+      for (std::size_t index = 0; index < node_count; ++index) {
+        nodes.push_back({type, candidates[pick(random)]});
+      }
+    }
+
     next.players.push_back(MakeRunPlayer(host));
     *this = std::move(next);
   }
@@ -89,6 +111,14 @@ unsigned Run::seed() const { return impl_->seed; }
 unsigned Run::last_seed() const { return impl_->last_seed; }
 
 int Run::floor() const { return impl_->floor; }
+
+bool Run::boss_floor() const { return floor() == floor_count() - 1; }
+
+int Run::floor_count() const { return static_cast<int>(impl_->map.size()); }
+
+const std::vector<std::vector<MapNode>>& Run::map() const {
+  return impl_->map;
+}
 
 const std::vector<RunPlayer>& Run::players() const { return impl_->players; }
 
