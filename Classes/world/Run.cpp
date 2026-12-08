@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <random>
 #include <utility>
 
@@ -23,12 +24,40 @@ RunPlayer MakeRunPlayer(CharacterId id) {
   return player;
 }
 
+const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
+                           int floor, int index) {
+  if (floor < 0 || index < 0) {
+    return nullptr;
+  }
+
+  const auto floor_index = static_cast<std::size_t>(floor);
+  const auto node_index = static_cast<std::size_t>(index);
+  if (floor_index >= map.size() || node_index >= map[floor_index].size()) {
+    return nullptr;
+  }
+
+  return &map[floor_index][node_index];
+}
+
 }  // namespace
+
+bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,
+                          int from_floor, int from_index, int to_index) {
+  if (FindMapNode(map, from_floor, from_index) == nullptr) {
+    return false;
+  }
+
+  const MapNode* target = FindMapNode(map, from_floor + 1, to_index);
+  return target != nullptr &&
+         (target->type == NodeType::kBoss || std::abs(from_index - to_index) <= 1);
+}
 
 struct Run::Impl {
   unsigned seed = 0;
   unsigned last_seed = 0;
   int floor = 0;
+  int chosen_node = -1;
+  int arrived_node = -1;
   bool cooperative = false;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
@@ -121,5 +150,32 @@ const std::vector<std::vector<MapNode>>& Run::map() const {
 }
 
 const std::vector<RunPlayer>& Run::players() const { return impl_->players; }
+
+int Run::chosen_node() const { return impl_->chosen_node; }
+
+int Run::arrived_node() const { return impl_->arrived_node; }
+
+bool Run::CanEnterNode(int index) const {
+  if (impl_->floor == 0) {
+    return FindMapNode(impl_->map, 0, index) != nullptr;
+  }
+
+  return AreMapNodesConnected(impl_->map, impl_->floor - 1, impl_->arrived_node,
+                              index);
+}
+
+void Run::ChooseNode(int index) {
+  if (CanEnterNode(index)) {
+    impl_->chosen_node = index;
+  }
+}
+
+const MapNode& Run::CurrentEnemy() const {
+  static const MapNode no_enemy{};
+  const MapNode* enemy = FindMapNode(impl_->map, impl_->floor, impl_->chosen_node);
+  return enemy == nullptr ? no_enemy : *enemy;
+}
+
+NodeType Run::current_node_type() const { return CurrentEnemy().type; }
 
 }  // namespace core
