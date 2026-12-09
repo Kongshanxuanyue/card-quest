@@ -17,19 +17,21 @@ class CardBook final : public cocos2d::Layer {
   struct Row {
     core::CharacterId role;
     int id;
+    int page;
     float y;
     cocos2d::MenuItemLabel* select;
     cocos2d::Label* count;
     cocos2d::MenuItemLabel* face = nullptr;
   };
-  void Browse(core::CharacterId role);
+  void Browse(core::CharacterId role, int page = 0);
   void Refresh();
   TrialSession* session_ = nullptr;
   std::function<void(core::CharacterId, int)> play_;
   core::CharacterId browsing_ = core::CharacterId::kWarrior;
   int selected_ = -1;
+  int page_ = 0;
   std::vector<Row> rows_;
-  cocos2d::MenuItemLabel *warden_, *herbalist_;
+  cocos2d::MenuItemLabel *warden_, *herbalist_, *next_;
   cocos2d::LayerColor* highlight_;
   cocos2d::Label *instruction_, *status_;
 };

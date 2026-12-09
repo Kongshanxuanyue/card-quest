@@ -1,6 +1,7 @@
 #include "Content.h"
 
 #include <algorithm>
+#include <random>
 #include <vector>
 
 #include "ContentInternal.h"
@@ -17,6 +18,9 @@ struct CardEntry {
   CharacterId owner = CharacterId::kWarrior;
   int starter = 0;
   bool reward = false;
+  bool trial_reward = false;
+  int art_id = -1;
+  TrialCardRules rules;
 };
 
 // 读可选字段时，缺省就沿用结构体里的默认值。字段存在但类型错误，则让整行校验失败。
@@ -37,7 +41,12 @@ bool ReadOptionalInt(const rapidjson::Value& row, const char* key, int minimum, 
 
 // 把 cards.json 读成可查询的卡牌表。一行就是一种牌，任何一行有误时返回空表，以免开局使用残缺的牌组。
 std::vector<CardEntry> LoadCards() {
-  const auto text = cocos2d::FileUtils::getInstance()->getStringFromFile("cards/cards.json");
+  auto files = cocos2d::FileUtils::getInstance();
+  if (!files->isFileExist("cards/cards.json")) {
+    CCLOG("Missing card data: cards/cards.json");
+    return {};
+  }
+  const auto text = files->getStringFromFile("cards/cards.json");
   rapidjson::Document doc;
   doc.Parse(text.c_str());
   if (doc.HasParseError() || !doc.IsArray()) {
@@ -59,14 +68,23 @@ std::vector<CardEntry> LoadCards() {
         !ReadOptionalInt(row, "poison", 0, card.poison) ||
         !ReadOptionalInt(row, "strength", 0, card.strength) ||
         !ReadOptionalInt(row, "draw", 0, card.draw) ||
+        !ReadOptionalInt(row, "energy", 0, card.energy) ||
+        !ReadOptionalInt(row, "vulnerable", 0, card.vulnerable) ||
         !ReadOptionalInt(row, "starter", 0, entry.starter) ||
         !ReadOptionalBool(row, "reward", entry.reward) ||
+        !ReadOptionalBool(row, "trial_reward", entry.trial_reward) ||
+        !ReadOptionalInt(row, "art_id", 0, entry.art_id) ||
+        !ReadOptionalInt(row, "draw_if_poisoned", 0, entry.rules.draw_if_poisoned) ||
+        !ReadOptionalInt(row, "damage_per_poison", 1, entry.rules.damage_per_poison) ||
+        !ReadOptionalInt(row, "block_per_poison", 0, entry.rules.block_per_poison) ||
+        !ReadOptionalInt(row, "max_poison_for_block", 0, entry.rules.max_poison_for_block) ||
         !ReadOptionalBool(row, "retain_block", card.retain_block) ||
         !ReadOptionalBool(row, "consume_poison", card.consume_poison)) {
       CCLOG("Invalid card record in cards/cards.json");
       return {};
     }
     card.id = row["id"].GetInt();
+    if (entry.art_id < 0) entry.art_id = card.id;
     card.name = row["name"].GetString();
     const std::string type = row["type"].GetString();
     if (row.HasMember("owner")) {
@@ -77,8 +95,12 @@ std::vector<CardEntry> LoadCards() {
     }
     // 同一编号只能对应一种牌，否则按编号查询时，卡图、名称和效果可能对不上。
     if ((type != "attack" && type != "skill") ||
+        ((entry.rules.block_per_poison > 0) != (entry.rules.max_poison_for_block > 0)) ||
+        (card.consume_poison && entry.rules.block_per_poison > 0) ||
+        (entry.rules.damage_per_poison != 1 && !card.consume_poison) ||
         !(card.damage || card.block || card.poison || card.draw || card.strength ||
-          card.retain_block || card.consume_poison) || std::any_of(cards.begin(), cards.end(),
+          card.energy || card.vulnerable || card.retain_block || card.consume_poison) ||
+        std::any_of(cards.begin(), cards.end(),
         [&card](const CardEntry& other) { return other.card.id == card.id; })) {
       CCLOG("Unsupported card, empty effect or duplicate card ID: %d", card.id);
       return {};
@@ -96,10 +118,25 @@ const std::vector<CardEntry>& Entries() {
   return cards;
 }
 
+const CardEntry* FindEntry(int id) {
+  const auto& cards = Entries();
+  const auto it = std::find_if(cards.begin(), cards.end(),
+      [id](const CardEntry& entry) { return entry.card.id == id; });
+  return it == cards.end() ? nullptr : &*it;
+}
+
+enum class RewardStyle { Poison, Burst, Guard, Other };
+
+RewardStyle StyleOf(const CardDef& card) {
+  if (card.consume_poison) return RewardStyle::Burst;
+  if (card.poison > 0) return RewardStyle::Poison;
+  if (card.block > 0) return RewardStyle::Guard;
+  return RewardStyle::Other;
+}
+
 }  // 匿名命名空间
 
 const CardDef& GetCard(int id) {
-  const auto& cards = Entries();
   // 找不到编号时返回占位卡。界面可以显示“未知卡牌”，并根据负编号禁用出牌。
   static const CardDef missing = [] {
     CardDef card;
@@ -107,9 +144,19 @@ const CardDef& GetCard(int id) {
     card.name = "未知卡牌";
     return card;
   }();
-  const auto found = std::find_if(cards.begin(), cards.end(),
-      [id](const CardEntry& entry) { return entry.card.id == id; });
-  return found == cards.end() ? missing : found->card;
+  const auto* entry = FindEntry(id);
+  return entry ? entry->card : missing;
+}
+
+const TrialCardRules& GetTrialCardRules(int id) {
+  static const TrialCardRules defaults;
+  const auto* entry = FindEntry(id);
+  return entry ? entry->rules : defaults;
+}
+
+std::string CardArtPath(int id) {
+  const auto* entry = FindEntry(id);
+  return "cards/" + std::to_string(entry ? entry->art_id : id) + ".jpg";
 }
 
 std::vector<int> CharacterCardIds(CharacterId id) {
@@ -126,6 +173,46 @@ std::vector<int> RewardCardIds(CharacterId id) {
     if (entry.owner == id && entry.reward) ids.push_back(entry.card.id);
   }
   return ids;
+}
+
+std::string RewardDirectionText(int id) {
+  const auto& card = GetCard(id);
+  switch (StyleOf(card)) {
+    case RewardStyle::Poison: return "叠毒";
+    case RewardStyle::Burst: return "引爆";
+    case RewardStyle::Guard: return "防守";
+    default: return card.draw ? "抽牌" : "辅助";
+  }
+}
+
+// 先用同一个种子洗牌，每类取第一张即为可复现的抽选。缺类别时再用未选中的牌补位。
+std::vector<int> SelectTrialOffers(CharacterId role, std::vector<int> pool, unsigned seed) {
+  std::mt19937 rng(seed);
+  std::shuffle(pool.begin(), pool.end(), rng);
+  std::vector<int> offers;
+  if (role == CharacterId::kPoisoner) {
+    for (auto style : {RewardStyle::Poison, RewardStyle::Burst, RewardStyle::Guard}) {
+      const auto it = std::find_if(pool.begin(), pool.end(), [style](int id) {
+        return StyleOf(GetCard(id)) == style;
+      });
+      if (it != pool.end()) offers.push_back(*it);
+    }
+  }
+  for (int id : pool) {
+    if (offers.size() == 3) break;
+    if (std::find(offers.begin(), offers.end(), id) == offers.end()) offers.push_back(id);
+  }
+  // 雾药师按方向挑牌后，再用本局随机数打乱展示位置。守钟人的候选已按洗牌顺序取出。
+  if (role == CharacterId::kPoisoner) std::shuffle(offers.begin(), offers.end(), rng);
+  return offers;
+}
+
+std::vector<int> TrialRewardOffers(CharacterId role, unsigned seed) {
+  std::vector<int> pool;
+  for (const auto& entry : Entries()) {
+    if (entry.owner == role && (entry.reward || entry.trial_reward)) pool.push_back(entry.card.id);
+  }
+  return SelectTrialOffers(role, std::move(pool), seed);
 }
 
 // 按 starter 展开角色的起始牌组。例如钟锤击的 starter 为 4，就在守钟人的牌组里放入四个相同编号。
@@ -191,9 +278,15 @@ std::string CardEffectText(const CardDef& card) {
   if (card.block > 0) text += "获得 " + std::to_string(card.block) + " 点护盾。";
   if (card.poison > 0) text += "施加 " + std::to_string(card.poison) + " 层中毒。";
   if (card.draw > 0) text += "抽 " + std::to_string(card.draw) + " 张牌。";
+  if (card.energy > 0) text += "获得 " + std::to_string(card.energy) + " 点能量。";
+  if (card.vulnerable > 0) text += "施加 " + std::to_string(card.vulnerable) + " 层易伤。";
   if (card.strength > 0) text += "力量 +" + std::to_string(card.strength) + "，每击增伤。";
   if (card.retain_block) text += "下回合保留剩余护盾。";
-  if (card.consume_poison) text += "耗尽毒层，每层追加 1 点伤害。";
+  const auto& rules = GetTrialCardRules(card.id);
+  if (rules.draw_if_poisoned) text += "原有毒则抽" + std::to_string(rules.draw_if_poisoned) + "张。";
+  if (card.consume_poison) text += "耗尽毒层，每层追加" + std::to_string(rules.damage_per_poison) + "伤害。";
+  if (rules.block_per_poison) text += "花至多" + std::to_string(rules.max_poison_for_block) +
+      "毒，每层再得" + std::to_string(rules.block_per_poison) + "盾。";
   return text;
 }
 

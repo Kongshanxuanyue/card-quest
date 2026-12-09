@@ -25,6 +25,7 @@ Label* Text(Node* parent, const std::string& text, int size, float x, float y,
 
 void Backdrop(Scene* scene) {
   uiutil::MakePanel(scene, {960, 640}, {480, 320}, kInk);
+  if (!FileUtils::getInstance()->isFileExist("practice/belfry.jpg")) return;
   auto art = Sprite::create("practice/belfry.jpg");
   if (!art) return;
   // 宽、高两个缩放比例取较大值，让背景等比铺满窗口。
@@ -69,6 +70,12 @@ void CharacterPanel(Scene* scene, const core::CharacterDef& role, float x, const
        left, 378, kPaper);
   uiutil::MakePanel(scene, {378, 1}, {x + 213, 349}, {95, 102, 88, 255});
   DeckList(scene, role, left, 318, 378);
+  // 卡表缺失或该角色未配置起始牌时，留在选人页并给出可定位的原因。
+  if (role.deck.empty()) {
+    Text(scene, "起始牌组为空，请检查 cards/cards.json", 17, left, 252, kGold);
+    uiutil::MakePanelButton(scene, "暂时无法出发", {x + 213, 122}, 378, kInk, {})->setEnabled(false);
+    return;
+  }
   const auto id = role.id;
   uiutil::MakePanelButton(scene, "以" + role.name + "出发", {x + 213, 122}, 378,
                           warden ? kRed : kGreen, [id, start] {
@@ -94,15 +101,23 @@ Scene* CharacterSelect(const StartSolo& start) {
 }  // 匿名命名空间
 
 // “开始冒险”在主菜单上方打开选人页，返回时会露出原菜单。“钟楼练习场”走单独的练习入口。
-cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_practice, const StartSolo& start) {
+cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_practice, const StartSolo& start,
+                               const std::function<void()>& open_relic_demo) {
   auto scene = cocos2d::Scene::create();
   Backdrop(scene);
-  uiutil::MakePanel(scene, {350, 376}, {217, 298}, {27, 34, 34, 246});
+  uiutil::MakePanel(scene, {350, 428}, {217, 272}, {27, 34, 34, 246});
   Text(scene, "雾钟塔", 64, 65, 407, kPaper, true);
   Text(scene, "单人卡组冒险", 20, 70, 342, kGold);
   uiutil::MakePanelButton(scene, "开始冒险", {217, 254}, 294, kRed, [start] {
     cocos2d::Director::getInstance()->pushScene(CharacterSelect(start));
   });
-  uiutil::MakePanelButton(scene, "钟楼练习场", {217, 185}, 294, kGreen, open_practice);
+  const auto& roles = core::Characters();
+  const bool ready = std::any_of(roles.begin(), roles.end(),
+                                 [](const core::CharacterDef& role) { return !role.deck.empty(); });
+  uiutil::MakePanelButton(scene, "钟楼练习场", {217, 185}, 294, ready ? kGreen : kInk,
+                          open_practice)->setEnabled(ready);
+  if (open_relic_demo && !core::GetCharacter(core::CharacterId::kPoisoner).deck.empty())
+    uiutil::MakePanelButton(scene, "雾药师 · 遗物演练", {217, 116}, 294, kPanel, open_relic_demo);
+  if (!ready) Text(scene, "请检查卡表 cards/cards.json", 16, 71, 111, kGold);
   return scene;
 }

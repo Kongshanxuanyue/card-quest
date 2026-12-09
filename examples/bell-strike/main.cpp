@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "CardBook.h"
+#include "HandView.h"
 #include "content/ContentInternal.h"
 #include "framework/MainMenu.h"
 #include "framework/RewardScene.h"
@@ -28,14 +29,6 @@ Label* Left(Node* node, const std::string& value, int size, float x, float y,
   return label;
 }
 
-// 一张可点击卡面关联角色、牌号和状态文字。点击后，战场据此找到对应的手牌。
-struct HandCard {
-  CharacterId role;
-  int id;
-  MenuItem* face;
-  Label* availability;
-};
-
 void SetButtonText(MenuItemLabel* button, const std::string& text) {
   auto label = static_cast<Label*>(button->getLabel());
   label->setString(text);
@@ -53,12 +46,18 @@ class PracticeScene final : public Scene {
     // 把战场控件放在同一个父节点下。打开牌册时隐藏这一层，返回后可以接着操作原来的战场。
     field_ = Node::create();
     addChild(field_);
-    world_ = Sprite::create("practice/belfry.jpg");
-    if (!world_) return false;
-    const auto size = world_->getContentSize();
-    world_->setScale(1.02f * std::max(960 / size.width, 640 / size.height));
+    // 背景节点始终存在。缺图时仍可显示战场、播放受击动作。
+    world_ = Node::create();
     world_->setPosition(kWorldCenter);
     field_->addChild(world_);
+    uiutil::MakePanel(world_, {990, 900}, Vec2::ZERO, kInk);
+    if (FileUtils::getInstance()->isFileExist("practice/belfry.jpg")) {
+      if (auto art = Sprite::create("practice/belfry.jpg")) {
+        const auto size = art->getContentSize();
+        art->setScale(1.02f * std::max(960 / size.width, 640 / size.height));
+        world_->addChild(art);
+      }
+    }
 
     // 顶部负责角色和页面切换。进入构筑试炼后会锁定所选角色，并把牌册入口换成本局牌组。
     uiutil::MakePanel(field_, {960, 62}, {480, 609}, kInk);
@@ -78,6 +77,10 @@ class PracticeScene final : public Scene {
     reset_ = uiutil::MakeButton(
         field_, "重新演练", {695, 609},
         [this] {
+          if (relic_demo_) {
+            StartRelicDemo();
+            return;
+          }
           Current().Reset(session_.active);
           StopImpact();
           Refresh();
@@ -86,7 +89,9 @@ class PracticeScene final : public Scene {
     book_button_ = uiutil::MakeButton(
         field_, "牌册与规则", {850, 609},
         [this] {
-          if (round_)
+          if (relic_demo_)
+            Director::getInstance()->pushScene(uiutil::CreateDeckScene(deck_, "雾药师遗物演练"));
+          else if (round_)
             Director::getInstance()->pushScene(uiutil::CreateDeckScene(
                 deck_, round_ == 1 ? "第一战 · 初始牌组，胜利后可领取一张奖励牌" : "第二战 · " + choice_));
           else
@@ -100,6 +105,14 @@ class PracticeScene final : public Scene {
     player_ = Left(field_, "", 21, 42, 475, kPaper);
     power_ = Left(field_, "", 17, 42, 434, kMuted);
     goal_ = Left(field_, "目标：击破铜钟", 15, 42, 403, kGold);
+    relic_strip_ = Node::create();
+    field_->addChild(relic_strip_);
+    uiutil::MakePanel(relic_strip_, {564, 40}, {630, 533}, {26, 33, 33, 242});
+    equipment_ = Left(relic_strip_, "", 17, 360, 533, kGold);
+    uiutil::MakeButton(relic_strip_, "查看记录", {854, 533}, [this] {
+      const auto& trial = Current();
+      Director::getInstance()->pushScene(uiutil::CreateRelicScene(trial.relics, trial.history));
+    }, 17);
     uiutil::MakePanel(field_, {320, 68}, {748, 367}, {26, 33, 33, 247});
     target_ = Left(field_, "", 20, 604, 383, kPaper);
     uiutil::MakePanel(field_, {286, 4}, {747, 364}, {87, 84, 71, 255});
@@ -116,30 +129,22 @@ class PracticeScene final : public Scene {
     end_ = uiutil::MakePanelButton(field_, "结束回合", {853, 295}, 153, {125, 57, 38, 255}, [this] {
       auto& trial = Current();
       if (trial.Finished()) {
-        FinishEncounter();
+        if (relic_demo_) StartRelicDemo();
+        else FinishEncounter();
         return;
       }
       const int old_hp = trial.player_hp;
       trial.EndTurn();
       Refresh();
       if (trial.player_hp < old_hp)
-        Float("生命 −" + std::to_string(old_hp - trial.player_hp), {184, 480});
+        Float("生命 −" + std::to_string(old_hp - trial.player_hp), {450, 444});
     });
     uiutil::MakePanel(field_, {908, 1}, {480, 265}, {89, 91, 76, 255});
-    hand_info_ = Left(field_, "", 18, 26, 243, kGold);
-    page_button_ = uiutil::MakeButton(
-        field_, "翻页  1 / 2", {440, 243},
-        [this] {
-          ++hand_page_;
-          ShowBuildHand();
-        },
-        17);
-    page_button_->setVisible(false);
-    piles_ = Left(field_, "", 15, 595, 243, kMuted);
-    for (auto role : {CharacterId::kWarrior, CharacterId::kPoisoner}) {
-      const auto ids = core::CharacterCardIds(role);
-      for (size_t i = 0; i < ids.size(); ++i) MakeHandCard(role, ids[i], i);
-    }
+    hand_info_ = Left(field_, "", 18, 26, 251, kGold);
+    piles_ = Left(field_, "", 15, 595, 251, kMuted);
+    hand_ = HandView::create();
+    field_->addChild(hand_);
+    hand_->Setup([this](int id, int slot) { Play(session_.active, id, slot); });
     Refresh();
     return true;
   }
@@ -151,12 +156,28 @@ class PracticeScene final : public Scene {
     seed_ = core::Run::Get().seed();
     const auto& role = core::GetCharacter(id);
     deck_ = role.deck;
-    Current().BeginEncounter(deck_, role.max_hp, role.max_hp, false, seed_, "");
+    Current().BeginEncounter({id, role.name, role.max_hp, role.max_hp, deck_, role.relics}, false, seed_);
     warden_->setVisible(false);
     herbalist_->setVisible(false);
     reset_->setVisible(false);
     SetButtonText(book_button_, "本局牌组");
     heading_->setString("构筑试炼 · 初鸣");
+    Refresh();
+  }
+
+  // 独立演练使用雾药师真实起始牌组和固定种子，重练时可复现同一顺序，也不会改动冒险存档。
+  void StartRelicDemo() {
+    const auto player = RelicDemoPlayer();
+    relic_demo_ = true;
+    session_.active = player.id;
+    deck_ = player.deck;
+    Current().BeginEncounter(player, false, 1789);
+    Current().message += "试着打出「滴毒」，再结束回合。";
+    warden_->setVisible(false);
+    herbalist_->setVisible(false);
+    heading_->setString("雾药师 · 遗物演练");
+    SetButtonText(book_button_, "本场牌组");
+    StopImpact();
     Refresh();
   }
 
@@ -186,12 +207,18 @@ class PracticeScene final : public Scene {
       return;
     }
     // 从当前角色的奖励池洗出至多三张。洗牌使用本局种子，回调保存这组候选，保证点到的就是看到的牌。
-    auto offers = core::RewardCardIds(session_.active);
-    std::mt19937 rng(seed_ + 1);
-    std::shuffle(offers.begin(), offers.end(), rng);
-    if (offers.size() > 3) offers.resize(3);
+    const auto offers = core::TrialRewardOffers(session_.active, seed_ + 1);
     const std::string relic =
         session_.active == CharacterId::kWarrior ? "bronze_clasp" : "herb_pouch";
+    std::string outlook;
+    if (session_.active == CharacterId::kPoisoner) {
+      outlook = "生命 " + std::to_string(trial.player_hp) + " / " + std::to_string(trial.player_max) +
+                "     镇塔洪钟前三回合  ";
+      for (const int hit : CardTrial::EncounterPattern(true)) {
+        outlook += hit ? " 攻击 " + std::to_string(hit) : " 蓄势";
+        outlook += "  ";
+      }
+    }
     director->pushScene(
         uiutil::CreateRewardScene(deck_, offers, relic, [this, offers, relic](int pick) {
           if (round_ != 1) return;
@@ -207,48 +234,16 @@ class PracticeScene final : public Scene {
           leaving_ = false;
           auto& next = Current();
           // 用选牌后的整副牌、首战剩余生命和所得遗物开启第二战。抽牌堆和手牌会重新生成。
-          next.BeginEncounter(deck_, next.player_hp, next.player_max, true, seed_ + 2, relic);
-          next.message = choice_ + "。" + gift.desc;
+          auto equipped = next.relics;
+          equipped.push_back(relic);
+          next.BeginEncounter({session_.active, core::CharacterName(session_.active), next.player_hp,
+                               next.player_max, deck_, equipped}, true, seed_ + 2);
+          next.message = choice_ + "。" + next.message;
           heading_->setString("构筑试炼 · 洪钟");
           StopImpact();
           Refresh();
           Director::getInstance()->popScene();
-        }));
-  }
-
-  void MakeHandCard(CharacterId role, int id, size_t slot) {
-    const auto& def = core::GetCard(id);
-    // 牌号说明是哪种牌。构筑手牌还在按钮标签里记录实际位置，以便多张同名牌并排时取走玩家点的那一张。
-    auto face = MenuItem::create([this, role, id](Ref* sender) {
-      Play(role, id, round_ ? static_cast<Node*>(sender)->getTag() : -1);
-    });
-    face->setContentSize({144, 195});
-    face->setCascadeColorEnabled(true);
-    auto menu = Menu::createWithItem(face);
-    menu->setPosition(Vec2::ZERO);
-    field_->addChild(menu);
-    face->setPosition(94 + 154.0f * slot, 119);
-    uiutil::MakePanel(face, {144, 195}, {72, 97.5f}, {237, 220, 183, 255});
-    const Color3B ink(40, 35, 30);
-    const Color4B accent =
-        def.type == core::CardType::kAttack ? Color4B(142, 60, 41, 255) : Color4B(48, 88, 78, 255);
-    Left(face, def.name, 23, 9, 173, ink)->setSystemFontName("SimSun");
-    uiutil::MakePanel(face, {33, 27}, {120, 174}, accent);
-    uiutil::MakeLabel(face, std::to_string(def.cost) + "费", 15, {120, 174}, kPaper);
-    if (auto art = Sprite::create("cards/" + std::to_string(id) + ".jpg")) {
-      const auto size = art->getContentSize();
-      const float width = std::min(size.width, size.height * 128 / 77);
-      const float height = width * 77 / 128;
-      art->setTextureRect({(size.width - width) / 2, (size.height - height) / 2, width, height});
-      art->setScale(128 / width);
-      art->setPosition(72, 116);
-      face->addChild(art);
-    }
-    auto effect = Left(face, core::CardEffectText(def), 14, 8, 49, ink);
-    effect->setDimensions(128, 52);
-    effect->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
-    auto count = Left(face, "", 13, 8, 13, Color3B(74, 65, 52));
-    cards_.push_back({role, id, face, count});
+        }, outlook));
   }
 
   // 首次打开时把牌册连接到当前演练和出牌函数，以后复用同一层，让玩家返回后接着打。
@@ -259,6 +254,7 @@ class PracticeScene final : public Scene {
           session_, [this] { CloseBook(); }, [this](CharacterId role, int id) { Play(role, id); });
       addChild(book_, 1);
     }
+    hand_->ClearHover();
     field_->setVisible(false);
     book_->Open();
   }
@@ -296,7 +292,7 @@ class PracticeScene final : public Scene {
   void Play(CharacterId role, int id, int slot = -1) {
     auto& trial = session_.For(role);
     // 先记下出牌前的耐久和护盾。成功结算后比较前后差值，用实际变化播放飘字和受击动画。
-    const int old_hp = trial.target_hp, old_block = trial.block;
+    const int old_hp = trial.target_hp, old_block = trial.block, old_poison = trial.poison;
     if (!trial.Play(id, slot)) {
       Refresh();
       return;
@@ -311,50 +307,22 @@ class PracticeScene final : public Scene {
       world_->runAction(Sequence::create(MoveBy::create(.05f, {4, 0}),
                                          MoveTo::create(.14f, kWorldCenter), nullptr));
     } else if (trial.block > old_block)
-      Float("护盾 +" + std::to_string(trial.block - old_block), {180, 451});
-    else if (card.poison)
-      Float("中毒 +" + std::to_string(card.poison), {666, 446});
+      Float("护盾 +" + std::to_string(trial.block - old_block), {450, 444});
+    else if (trial.poison > old_poison)
+      Float("中毒 +" + std::to_string(trial.poison - old_poison), {666, 446});
     else if (card.strength)
       Float("力量 +" + std::to_string(card.strength), {180, 451});
-  }
-
-  void ShowBuildHand() {
-    auto& trial = Current();
-    const int total = static_cast<int>(trial.hand.size());
-    // 每页最多摆六张。抽牌或出牌后页数可能改变，即使手牌为空也保留一个有效页码。
-    const int pages = std::max(1, (total + 5) / 6);
-    hand_page_ %= pages;
-    page_button_->setVisible(pages > 1);
-    if (pages > 1) {
-      SetButtonText(page_button_,
-                    "翻页  " + std::to_string(hand_page_ + 1) + " / " + std::to_string(pages));
-    }
-    for (const auto& card : cards_) card.face->setVisible(false);
-    const int first = 6 * hand_page_;
-    const int shown = std::min(6, total - first);
-    for (int i = 0; i < shown; ++i) {
-      const int id = trial.hand[first + i];
-      // 复用一个尚未显示的同牌号卡面。同一页需要多张同名牌时，每份手牌都要有独立的按钮。
-      auto it = std::find_if(cards_.begin(), cards_.end(), [id](const HandCard& c) {
-        return c.id == id && !c.face->isVisible();
-      });
-      if (it == cards_.end()) {
-        MakeHandCard(session_.active, id, 0);
-        it = cards_.end() - 1;
-      }
-      // 按钮保存整手牌中的位置。翻到第二页后，点第一张仍要使用手牌下标 6。
-      it->face->setTag(first + i);
-      it->face->setVisible(true);
-      it->face->setPositionX(480.f + (i - (shown - 1) * .5f) * 154);
-      const auto reason = trial.Unavailable(id);
-      it->face->setColor(reason.empty() ? Color3B::WHITE : Color3B(161, 161, 153));
-      it->availability->setString(reason.empty() ? "点击打出" : reason);
-    }
   }
 
   // 把当前角色的战斗状态写回标签、血条和按钮。构筑试炼逐张展示手牌，自由练习按牌种显示在手份数。
   void Refresh() {
     auto& trial = Current();
+    relic_strip_->setVisible(!trial.relics.empty());
+    if (!trial.relics.empty()) {
+      std::string names = "已装备";
+      for (const auto& id : trial.relics) names += "   " + core::GetRelic(id).name;
+      equipment_->setString(names);
+    }
     warden_->setColor(session_.active == CharacterId::kWarrior ? kGold : kMuted);
     herbalist_->setColor(session_.active == CharacterId::kPoisoner ? kGold : kMuted);
     turn_->setString(core::CharacterName(session_.active) + "   第 " + std::to_string(trial.turn) +
@@ -369,58 +337,46 @@ class PracticeScene final : public Scene {
     const auto intent = trial.Incoming()
                             ? "攻击 " + std::to_string(trial.Incoming()) + " 点"
                             : "蓄势 · 下回合重击 " + std::to_string(trial.NextIncoming());
+    std::string status = "     中毒 " + std::to_string(trial.poison) + " 层";
+    if (trial.vulnerable) status += "  易伤 " + std::to_string(trial.vulnerable) + " 层";
     intent_->setString(trial.Finished()
                            ? (trial.target_hp == 0 ? "胜利 · 铜钟已击破" : "落败 · 生命耗尽")
-                           : "意图 · " + intent + "     中毒 " + std::to_string(trial.poison) +
-                                 " 层");
-    if (round_) {
+                           : "意图 · " + intent + status);
+    if (round_ || relic_demo_) {
       goal_->setString(trial.Finished() ? (trial.target_hp ? "生命耗尽" : "铜钟已击破")
                                         : "现在结束回合，预计损失 " +
                                               std::to_string(trial.ProjectedLoss()) + " 生命");
       SetButtonText(end_, !trial.Finished()
                               ? "结束回合"
-                              : (trial.target_hp == 0 && round_ == 1 ? "领取战利品" : "查看结算"));
+                              : (relic_demo_ ? "再练一次" :
+                                 (trial.target_hp == 0 && round_ == 1 ? "领取战利品" : "查看结算")));
     }
     feedback_->setString(trial.message);
-    end_->setEnabled(round_ || !trial.Finished());
-    hand_info_->setString("能量  " + std::to_string(trial.energy) + " / 3       手牌  " +
+    end_->setEnabled(round_ || relic_demo_ || !trial.Finished());
+    hand_info_->setString("能量  " + std::to_string(trial.energy) + "       手牌  " +
                           std::to_string(trial.hand.size()));
     piles_->setString("抽牌堆  " + std::to_string(trial.draw_pile.size()) + "     弃牌堆  " +
                       std::to_string(trial.discard.size()));
-    if (round_) {
-      ShowBuildHand();
-      return;
-    }
-    for (const auto& card : cards_) {
-      const auto count = std::count(trial.hand.begin(), trial.hand.end(), card.id);
-      const bool visible = card.role == session_.active;
-      card.face->setVisible(visible);
-      if (!visible) continue;
-      const bool playable = trial.Unavailable(card.id).empty();
-      card.face->setColor(playable ? Color3B::WHITE : Color3B(161, 161, 153));
-      auto note = count ? "在手 ×" + std::to_string(count) : "未在手中";
-      if (count && !playable && !trial.Finished()) {
-        note += trial.energy < core::GetCard(card.id).cost ? "   缺能量" : "   需中毒";
-      }
-      card.availability->setString(note);
-    }
+    hand_->Show(trial, session_.active, round_ != 0 || relic_demo_);
   }
 
   TrialSession session_;
   int round_ = 0;  // 0 表示自由练习，1 和 2 分别表示构筑试炼的第一战和第二战。
-  int hand_page_ = 0;
   unsigned seed_ = 0;
   bool leaving_ = false;
+  bool relic_demo_ = false;
   std::vector<int> deck_;
   std::string choice_ = "首战尚未取得战利品";
   Node* field_ = nullptr;
   CardBook* book_ = nullptr;
-  Sprite* world_ = nullptr;
-  MenuItemLabel *warden_, *herbalist_, *end_, *reset_, *book_button_, *page_button_;
+  Node* world_ = nullptr;
+  Node* relic_strip_ = nullptr;
+  Label* equipment_ = nullptr;
+  HandView* hand_ = nullptr;
+  MenuItemLabel *warden_, *herbalist_, *end_, *reset_, *book_button_;
   LayerColor* health_bar_;
   Label *heading_, *goal_, *turn_, *player_, *power_, *target_, *intent_, *impact_, *feedback_,
       *hand_info_, *piles_;
-  std::vector<HandCard> cards_;
 };
 
 class PracticeApp final : public Application {
@@ -450,8 +406,18 @@ class PracticeApp final : public Application {
         },
         [](CharacterId id) {
           auto scene = PracticeScene::create();
+          if (!scene) {
+            core::Run::Get().Reset();
+            return;
+          }
           scene->StartBuild(id);
           Director::getInstance()->replaceScene(scene);
+        },
+        [] {
+          if (auto demo = PracticeScene::create()) {
+            demo->StartRelicDemo();
+            Director::getInstance()->pushScene(demo);
+          }
         });
     if (!scene) return false;
     director->runWithScene(scene);

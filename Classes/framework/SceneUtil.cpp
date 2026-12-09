@@ -69,7 +69,7 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
   item->setDisabledColor({223, 219, 211});
 
   MakePanel(item, {224, 344}, {112, 172}, {239, 222, 187, 255});
-  auto art_path = "cards/" + std::to_string(card_id) + ".jpg";
+  const auto art_path = core::CardArtPath(card_id);
   if (FileUtils::getInstance()->isFileExist(art_path)) {
     auto art = Sprite::create(art_path);
     if (art) {
@@ -92,7 +92,7 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
                         14, {13, extra.empty() ? 59.f : 84.f}, accent);
   type->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
   auto effect = MakeLabel(item, core::CardEffectText(card), 17, {13, extra.empty() ? 29.0f : 52.0f}, ink);
-  effect->setDimensions(198, 42);
+  effect->setDimensions(198, 48);
   effect->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
   effect->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
   if (!extra.empty()) MakeLabel(item, extra, 15, {112, 15}, ink);

@@ -12,6 +12,18 @@
 namespace core {
 
 struct CardDef;
+// 扩展效果先用于 D 的试玩。旧牌缺省每层毒追加 1 伤，其余条件效果为零。
+struct TrialCardRules {
+  int draw_if_poisoned = 0;
+  int damage_per_poison = 1;
+  int block_per_poison = 0;
+  int max_poison_for_block = 0;
+};
+const TrialCardRules& GetTrialCardRules(int id);
+std::string CardArtPath(int id);
+std::vector<int> TrialRewardOffers(CharacterId role, unsigned seed);
+std::vector<int> SelectTrialOffers(CharacterId role, std::vector<int> pool, unsigned seed);
+std::string RewardDirectionText(int card_id);
 // 牌册按角色列出所有可用牌种，每种只列一次。选人时显示的初始牌组则按实际份数统计。
 std::vector<int> CharacterCardIds(CharacterId id);
 std::string CardEffectText(const CardDef& card);
