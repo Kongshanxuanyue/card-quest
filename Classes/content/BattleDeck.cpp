@@ -29,6 +29,10 @@ void BattleDeck::Discard(int card_id) {
   discard_pile_.push_back(card_id);
 }
 
+void BattleDeck::DiscardAll(const std::vector<int>& cards) {
+  discard_pile_.insert(discard_pile_.end(), cards.begin(), cards.end());
+}
+
 std::size_t BattleDeck::DrawCount() const {
   return draw_pile_.size();
 }

@@ -14,6 +14,7 @@ class BattleDeck {
   // 抽牌堆抽空后洗回弃牌堆，两堆都空时停止。
   std::vector<int> Draw(std::size_t count);
   void Discard(int card_id);
+  void DiscardAll(const std::vector<int>& cards);
   std::size_t DrawCount() const;
   std::size_t DiscardCount() const;
 

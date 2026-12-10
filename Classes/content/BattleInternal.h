@@ -20,16 +20,29 @@ class Player {
   const std::string& name() const;
   int hp() const;
   int max_hp() const;
+  int block() const;
+  int energy() const;
+  bool ended() const;
   const std::vector<std::string>& relics() const;
   const std::vector<int>& hand() const;
   std::size_t DrawPileCount() const;
+  std::size_t DiscardPileCount() const;
   void DrawToHand(std::size_t count);
+  void BeginTurn();
+  void FinishTurn();
+  void DiscardCard(std::size_t hand_index);
+  void SpendEnergy(int cost);
+  void GainBlock(int amount);
+  void TakeDamage(int amount);
 
  private:
   CharacterId id_;
   std::string name_;
   int hp_;
   int max_hp_;
+  int block_ = 0;
+  int energy_ = 0;
+  bool ended_ = false;
   std::vector<std::string> relics_;
   BattleDeck deck_;
   std::vector<int> hand_;
@@ -42,14 +55,20 @@ class Enemy {
   const std::string& name() const;
   int hp() const;
   int max_hp() const;
+  int block() const;
   // 敌人没有配置行动时返回 nullptr。
   const Intent* intent() const;
+  void TakeDamage(int amount);
+  void TakeTurn(std::vector<Player>& players);
 
  private:
   std::string name_;
   int hp_;
   int max_hp_;
+  int block_ = 0;
+  int strength_ = 0;
   std::vector<Intent> pattern_;
+  std::size_t intent_index_ = 0;
 };
 
 }  // namespace core

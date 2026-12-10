@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 
 #include "BattleInternal.h"
@@ -11,6 +12,25 @@ namespace core {
 namespace {
 
 constexpr std::size_t kOpeningHandSize = 5;
+constexpr std::size_t kCardsPerTurn = 5;
+constexpr int kEnergyPerTurn = 3;
+
+bool Reject(std::string* error, const char* message) {
+  if (error != nullptr) {
+    *error = message;
+  }
+  return false;
+}
+
+int AddAmount(int current, int extra) {
+  return current + std::min(extra, std::numeric_limits<int>::max() - current);
+}
+
+void ApplyDamage(int amount, int& block, int& hp) {
+  const int absorbed = std::min(block, amount);
+  block -= absorbed;
+  hp = std::max(0, hp - (amount - absorbed));
+}
 
 }  // namespace
 
@@ -38,6 +58,18 @@ int Player::max_hp() const {
   return max_hp_;
 }
 
+int Player::block() const {
+  return block_;
+}
+
+int Player::energy() const {
+  return energy_;
+}
+
+bool Player::ended() const {
+  return ended_;
+}
+
 const std::vector<std::string>& Player::relics() const {
   return relics_;
 }
@@ -50,6 +82,10 @@ std::size_t Player::DrawPileCount() const {
   return deck_.DrawCount();
 }
 
+std::size_t Player::DiscardPileCount() const {
+  return deck_.DiscardCount();
+}
+
 void Player::DrawToHand(std::size_t count) {
   const std::size_t available = deck_.DrawCount() + deck_.DiscardCount();
   // 先给手牌腾位置，再从抽牌堆移走卡牌。
@@ -58,6 +94,35 @@ void Player::DrawToHand(std::size_t count) {
   for (int card_id : drawn) {
     hand_.push_back(card_id);
   }
+}
+
+void Player::BeginTurn() {
+  block_ = 0;
+  energy_ = kEnergyPerTurn;
+  ended_ = false;
+}
+
+void Player::FinishTurn() {
+  deck_.DiscardAll(hand_);
+  hand_.clear();
+  ended_ = true;
+}
+
+void Player::DiscardCard(std::size_t hand_index) {
+  deck_.Discard(hand_[hand_index]);
+  hand_.erase(hand_.begin() + static_cast<std::ptrdiff_t>(hand_index));
+}
+
+void Player::SpendEnergy(int cost) {
+  energy_ -= cost;
+}
+
+void Player::GainBlock(int amount) {
+  block_ = AddAmount(block_, amount);
+}
+
+void Player::TakeDamage(int amount) {
+  ApplyDamage(amount, block_, hp_);
 }
 
 Enemy::Enemy(const EnemyDef& definition)
@@ -78,11 +143,47 @@ int Enemy::max_hp() const {
   return max_hp_;
 }
 
+int Enemy::block() const {
+  return block_;
+}
+
 const Intent* Enemy::intent() const {
   if (pattern_.empty()) {
     return nullptr;
   }
-  return &pattern_.front();
+  return &pattern_[intent_index_];
+}
+
+void Enemy::TakeDamage(int amount) {
+  ApplyDamage(amount, block_, hp_);
+}
+
+void Enemy::TakeTurn(std::vector<Player>& players) {
+  block_ = 0;
+  const Intent* action = intent();
+  if (action == nullptr) {
+    return;
+  }
+
+  const int amount = std::max(0, action->value);
+  switch (action->type) {
+    case IntentType::kAttack:
+      // 双人基础规则先攻击席位顺序中第一位存活的玩家。
+      for (Player& player : players) {
+        if (player.hp() > 0) {
+          player.TakeDamage(AddAmount(amount, strength_));
+          break;
+        }
+      }
+      break;
+    case IntentType::kBlock:
+      block_ = amount;
+      break;
+    case IntentType::kBuff:
+      strength_ = AddAmount(strength_, amount);
+      break;
+  }
+  intent_index_ = (intent_index_ + 1) % pattern_.size();
 }
 
 struct Battle::Impl {
@@ -91,6 +192,37 @@ struct Battle::Impl {
   std::unique_ptr<Enemy> enemy;
   unsigned seed = 0;
   bool started = false;
+
+  bool IsOver() const {
+    if (!started || !enemy) {
+      return false;
+    }
+    if (enemy->hp() == 0) {
+      return true;
+    }
+    for (const Player& player : players) {
+      if (player.hp() > 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool CanAct(const Player* player, std::string* error) const {
+    if (!started || !enemy) {
+      return Reject(error, "战斗尚未准备好。");
+    }
+    if (IsOver()) {
+      return Reject(error, "战斗已经结束。");
+    }
+    if (player == nullptr || player->hp() <= 0 || player->ended()) {
+      return Reject(error, "该玩家当前不能行动。");
+    }
+    if (error != nullptr) {
+      error->clear();
+    }
+    return true;
+  }
 };
 
 Battle::Battle() : impl_(std::make_unique<Impl>()) {}
@@ -124,6 +256,9 @@ void Battle::Start() {
   }
 
   for (Player& player : impl_->players) {
+    if (player.hp() <= 0) {
+      continue;
+    }
     std::size_t opening_hand_size = kOpeningHandSize;
     for (const std::string& relic_id : player.relics()) {
       const RelicDef& relic = GetRelic(relic_id);
@@ -137,11 +272,12 @@ void Battle::Start() {
     if (hand_count < opening_hand_size) {
       player.DrawToHand(opening_hand_size - hand_count);
     }
+    player.BeginTurn();
   }
 
   if (!impl_->enemy_id.empty()) {
     const EnemyDef& definition = core::GetEnemy(impl_->enemy_id);
-    if (definition.id == impl_->enemy_id) {
+    if (definition.id == impl_->enemy_id && definition.hp > 0) {
       impl_->enemy = std::make_unique<Enemy>(definition);
     }
   }
@@ -161,6 +297,76 @@ Player* Battle::GetPlayer(int index) {
 
 Enemy* Battle::GetEnemy() {
   return impl_->enemy.get();
+}
+
+bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
+  Player* player = GetPlayer(player_index);
+  if (!impl_->CanAct(player, error)) {
+    return false;
+  }
+  if (hand_index < 0 || static_cast<std::size_t>(hand_index) >= player->hand().size()) {
+    return Reject(error, "手牌下标无效。");
+  }
+
+  const auto index = static_cast<std::size_t>(hand_index);
+  const int card_id = player->hand()[index];
+  const CardDef& card = GetCard(card_id);
+  if (card_id < 0 || card.id != card_id || card.cost < 0) {
+    return Reject(error, "卡牌数据无效。");
+  }
+  if (card.cost > player->energy()) {
+    return Reject(error, "能量不足。");
+  }
+  if (card.poison != 0 || card.draw != 0 || card.strength != 0 ||
+      card.vulnerable != 0 || card.energy != 0 || card.consume_poison || card.retain_block) {
+    return Reject(error, "这张牌的效果还未实现。");
+  }
+  if (card.damage < 0 || card.block < 0 ||
+      (card.damage == 0 && card.block == 0) || (card.damage > 0 && card.hits <= 0)) {
+    return Reject(error, "卡牌的攻击或防御数据无效。");
+  }
+
+  player->DiscardCard(index);
+  player->SpendEnergy(card.cost);
+  if (card.damage > 0) {
+    for (int hit = 0; hit < card.hits && impl_->enemy->hp() > 0; ++hit) {
+      impl_->enemy->TakeDamage(card.damage);
+    }
+  }
+  player->GainBlock(card.block);
+  return true;
+}
+
+bool Battle::EndTurn(int player_index, std::string* error) {
+  Player* player = GetPlayer(player_index);
+  if (!impl_->CanAct(player, error)) {
+    return false;
+  }
+  player->FinishTurn();
+  for (const Player& teammate : impl_->players) {
+    if (teammate.hp() > 0 && !teammate.ended()) {
+      return true;
+    }
+  }
+
+  impl_->enemy->TakeTurn(impl_->players);
+  if (!over()) {
+    for (Player& survivor : impl_->players) {
+      if (survivor.hp() > 0) {
+        survivor.DrawToHand(kCardsPerTurn);
+        survivor.BeginTurn();
+      }
+    }
+  }
+  return true;
+}
+
+bool Battle::over() const {
+  return impl_->IsOver();
+}
+
+bool Battle::win() const {
+  return over() && impl_->enemy->hp() == 0;
 }
 
 }  // namespace core
