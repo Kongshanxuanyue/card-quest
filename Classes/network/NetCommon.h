@@ -1,0 +1,61 @@
+#pragma once
+
+#include <mutex>
+#include <queue>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using SOCKET = int;
+#define INVALID_SOCKET (-1)
+#define SOCKET_ERROR (-1)
+inline int closesocket(SOCKET s) { return ::close(s); }
+#endif
+
+#ifdef _WIN32
+#define CARDQUEST_SHUT_RDWR SD_BOTH
+#else
+#define CARDQUEST_SHUT_RDWR SHUT_RDWR
+#endif
+
+namespace net {
+
+// accept / recvfrom 的长度参数在 Windows 是 int，在 POSIX 是 socklen_t
+#ifdef _WIN32
+using SocketLength = int;
+#else
+using SocketLength = socklen_t;
+#endif
+
+// 端口常量在 NetSession.h 的 kPort。
+
+// 启动网络库（Windows 下是 WSAStartup；进程内只执行一次）
+bool NetInit();
+
+std::vector<std::string> SplitString(const std::string& text, char delimiter);
+
+// 线程安全的“按行”消息队列：接收线程推入字节流，主线程取出一条消息
+class LineBuffer {
+ public:
+  void Push(const char* data, int size);
+  bool Poll(std::string* line);
+
+ private:
+  std::mutex mutex_;
+  std::queue<std::string> inbox_;
+  std::string buffer_;
+};
+
+}  // namespace net

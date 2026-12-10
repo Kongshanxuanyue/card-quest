@@ -1,0 +1,40 @@
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "NetCommon.h"
+
+namespace net {
+
+// 客户端：连接主机，断开后自动重连
+class NetClient {
+ public:
+  NetClient() = default;
+  ~NetClient();
+
+  bool Connect(const std::string& ip, int port);
+  bool IsConnected() const { return connected_.load(); }
+
+  void SendLine(const std::string& line);
+  bool PollLine(std::string* line);
+  void Stop();
+
+ private:
+  bool ConnectOnce();
+  void Run();
+  void RecvLoop();
+
+  std::string ip_;
+  int port_ = 0;
+  SOCKET socket_ = INVALID_SOCKET;
+  std::thread thread_;
+  std::mutex send_mutex_;
+  LineBuffer inbox_;
+  std::atomic<bool> running_{false};
+  std::atomic<bool> connected_{false};
+};
+
+}  // namespace net
