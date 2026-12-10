@@ -37,6 +37,8 @@ cocos2d::MenuItemLabel* MakeSegmentButton(cocos2d::Node* parent, const std::stri
 cocos2d::MenuItemLabel* MakePanelButton(cocos2d::Node* parent, const std::string& text,
                                         cocos2d::Vec2 center, float width, cocos2d::Color4B color,
                                         const std::function<void()>& action);
+// 供同组选项切换薄荷绿与灰蓝两种外观，按钮的点击范围始终相同。
+void SetPanelButtonSelected(cocos2d::MenuItemLabel* button, bool selected);
 
 // 小卡牌按钮（奖励三选一）
 cocos2d::MenuItemLabel* MakeCardButton(cocos2d::Node* parent, int card_id,

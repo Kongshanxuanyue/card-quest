@@ -136,8 +136,8 @@ Node* Surface(Node* parent, Size size, Vec2 center, Color4B color, float radius,
   auto body = Skin("practice/round.png", size, radius);
   body->setColor(Color3B(color));
   body->setOpacity(color.a);
-  group->addChild(body);
-  if (rim) group->addChild(Skin("practice/edge.png", size, radius));
+  group->addChild(body, 0, "fill");
+  if (rim) group->addChild(Skin("practice/edge.png", size, radius), 0, "rim");
   return group;
 }
 
@@ -284,7 +284,7 @@ MenuItemLabel* MakePanelButton(Node* parent, const std::string& text, Vec2 cente
   auto label = GameLabel(text, 18, false);
   auto item = AddItem(parent, label, center, action);
   item->setContentSize(size);
-  Surface(item, size, size / 2, color, 24, !primary);
+  Surface(item, size, size / 2, color, 24, !primary)->setName("panel");
   label->setLocalZOrder(3);
   label->setTextColor(primary ? Color4B(palette::kInk) : Color4B(palette::kText));
   label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
@@ -292,6 +292,18 @@ MenuItemLabel* MakePanelButton(Node* parent, const std::string& text, Vec2 cente
   PressLight(item, 24);
   PointerLight(item);
   return item;
+}
+
+// 在同一个玻璃底板上换色，保留按钮的按压、光斑和文字绘制顺序。
+void SetPanelButtonSelected(MenuItemLabel* button, bool selected) {
+  auto panel = button->getChildByName("panel");
+  auto fill = panel->getChildByName("fill");
+  const auto color = selected ? palette::kPrimary : palette::kSecondary;
+  fill->setColor(Color3B(color));
+  fill->setOpacity(color.a);
+  if (auto rim = panel->getChildByName("rim")) rim->setVisible(!selected);
+  auto label = static_cast<Label*>(button->getLabel());
+  label->setTextColor(selected ? palette::kInk : Color4B(palette::kText));
 }
 
 }  // uiutil 命名空间

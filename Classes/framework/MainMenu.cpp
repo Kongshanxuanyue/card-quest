@@ -5,6 +5,7 @@
 #include <map>
 #include <array>
 #include <string>
+#include <vector>
 
 #include "SceneUtil.h"
 #include "SceneUtilInternal.h"
@@ -104,34 +105,101 @@ Scene* CharacterSelect(const StartSolo& start) {
   Reveal(panes[0]);
   return scene;
 }
+
+// 仅在当前版本没有接入正式大厅时显示；建房、加入房间和网络连接由 C 的大厅处理。
+void ShowLobbyNotice() {
+  auto scene = Scene::create();
+  uiutil::PageGround(scene);
+  auto sheet = Node::create();
+  scene->addChild(sheet);
+  uiutil::Surface(sheet, {544, 256}, {480, 320}, kPanel, 28, true);
+  Text(sheet, "联机大厅", 36, 250, 392, kText, true);
+  Text(sheet, "当前试玩版尚未开放创建房间和加入房间。", 19, 250, 326, kMuted);
+  uiutil::MakePanelButton(sheet, "返回主菜单", {480, 247}, 196, kPrimary,
+                          [] { Director::getInstance()->popScene(); });
+  uiutil::Reveal(sheet);
+  Director::getInstance()->pushScene(scene);
+}
+
+// 四个入口共用一份选择状态：悬停临时预览，点击后记住选择，从子页面返回时仍指向该入口。
+class MenuDock final : public Node {
+ public:
+  CREATE_FUNC(MenuDock);
+
+  bool init() override {
+    if (!Node::init()) return false;
+    uiutil::Frost(this, {864, 86}, {480, 92}, 38, {480, 320}, 960);
+    auto mouse = EventListenerMouse::create();
+    mouse->onMouseMove = [this](EventMouse* event) {
+      const auto point = convertToNodeSpace({event->getCursorX(), event->getCursorY()});
+      for (size_t i = 0; i < options_.size(); ++i) {
+        const auto button = options_[i];
+        if (button->isEnabled() && button->getBoundingBox().containsPoint(point)) {
+          Highlight(i);
+          return;
+        }
+      }
+      Highlight(chosen_);
+    };
+    getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, this);
+    return true;
+  }
+
+  void AddOption(const std::string& name, const std::function<void()>& open, bool enabled = true) {
+    const size_t index = options_.size();
+    // 胶囊等宽、间隔 12；控件本身负责光斑、按压回弹和整块点击。
+    auto button = uiutil::MakePanelButton(this, name, {168.f + 208.f * index, 92}, 196, kSecondary,
+        [this, index, open] {
+          chosen_ = index;
+          Highlight(index);
+          if (open) open();
+        });
+    const auto size = button->getContentSize();
+    button->getLabel()->setPositionY(size.height / 2 + 3);  // 抵消黑体行框留白，让字在胶囊内视觉居中。
+    options_.push_back(button);
+    uiutil::SetPanelButtonSelected(button, index == chosen_);
+    button->setEnabled(enabled);
+  }
+
+ private:
+  std::vector<MenuItemLabel*> options_;
+  size_t chosen_ = 0;
+  size_t highlighted_ = 0;
+
+  void Highlight(size_t index) {
+    if (index == highlighted_) return;
+    uiutil::SetPanelButtonSelected(options_[highlighted_], false);
+    uiutil::SetPanelButtonSelected(options_[index], true);
+    highlighted_ = index;
+  }
+};
 }  // 匿名命名空间
 
 // “开始冒险”在主菜单上方打开选人页，返回时会露出原菜单。“钟楼练习场”走单独的练习入口。
 cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_practice, const StartSolo& start,
-                               const std::function<void()>& open_relic_demo) {
+                               const std::function<void()>& open_relic_demo,
+                               const std::function<void()>& open_lobby) {
   auto scene = cocos2d::Scene::create();
   Backdrop(scene);
-  // 渐暗的画面下沿承托标题。常用入口和两个练习入口共享悬浮栏，铜钟留在画面中心。
   auto shade = LayerGradient::create({9, 20, 32, 12}, {6, 14, 24, 228}, {0, -1});
   scene->addChild(shade);
   auto hero = Node::create();
   scene->addChild(hero);
-  Text(hero, "单人卡组冒险", 20, 60, 299, kCyan);
+  Text(hero, "卡组构筑冒险", 20, 60, 299, kCyan);
   Text(hero, "雾钟塔", 82, 52, 230, kText, true);
   uiutil::Reveal(hero, 16);
-  auto dock = Node::create();
+  auto dock = MenuDock::create();
   scene->addChild(dock);
-  uiutil::Frost(dock, {864, 86}, {480, 92}, 38, {480, 320}, 960);
-  uiutil::MakePanelButton(dock, "开始冒险    →", {206, 92}, 272, kPrimary, [start] {
+  dock->AddOption("开始冒险", [start] {
     Director::getInstance()->pushScene(CharacterSelect(start));
   });
+  dock->AddOption("联机大厅", open_lobby ? open_lobby : ShowLobbyNotice);
   const auto& roles = core::Characters();
   const bool ready = std::any_of(roles.begin(), roles.end(),
                                  [](const core::CharacterDef& role) { return !role.deck.empty(); });
-  uiutil::MakeButton(dock, "钟楼练习场", {472, 92}, open_practice, 21)->setEnabled(ready);
+  dock->AddOption("钟楼练习场", open_practice, ready && open_practice);
   if (open_relic_demo && !core::GetCharacter(core::CharacterId::kPoisoner).deck.empty()) {
-    uiutil::MakePanel(dock, {1, 25}, {617, 92}, {180, 212, 216, 105});
-    uiutil::MakeButton(dock, "雾药师 · 遗物演练", {763, 92}, open_relic_demo, 20);
+    dock->AddOption("雾药师 · 遗物演练", open_relic_demo);
   }
   if (!ready) Text(scene, "请检查卡表 cards/cards.json", 16, 60, 155, kOrange);
   uiutil::Reveal(dock, 14);
