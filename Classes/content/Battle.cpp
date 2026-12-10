@@ -60,9 +60,35 @@ void Player::DrawToHand(std::size_t count) {
   }
 }
 
+Enemy::Enemy(const EnemyDef& definition)
+    : name_(definition.name),
+      hp_(definition.hp),
+      max_hp_(definition.hp),
+      pattern_(definition.pattern) {}
+
+const std::string& Enemy::name() const {
+  return name_;
+}
+
+int Enemy::hp() const {
+  return hp_;
+}
+
+int Enemy::max_hp() const {
+  return max_hp_;
+}
+
+const Intent* Enemy::intent() const {
+  if (pattern_.empty()) {
+    return nullptr;
+  }
+  return &pattern_.front();
+}
+
 struct Battle::Impl {
   std::vector<Player> players;
   std::string enemy_id;
+  std::unique_ptr<Enemy> enemy;
   unsigned seed = 0;
   bool started = false;
 };
@@ -112,6 +138,13 @@ void Battle::Start() {
       player.DrawToHand(opening_hand_size - hand_count);
     }
   }
+
+  if (!impl_->enemy_id.empty()) {
+    const EnemyDef& definition = core::GetEnemy(impl_->enemy_id);
+    if (definition.id == impl_->enemy_id) {
+      impl_->enemy = std::make_unique<Enemy>(definition);
+    }
+  }
   impl_->started = true;
 }
 
@@ -124,6 +157,10 @@ Player* Battle::GetPlayer(int index) {
     return nullptr;
   }
   return &impl_->players[static_cast<std::size_t>(index)];
+}
+
+Enemy* Battle::GetEnemy() {
+  return impl_->enemy.get();
 }
 
 }  // namespace core

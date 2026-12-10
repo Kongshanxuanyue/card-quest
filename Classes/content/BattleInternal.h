@@ -9,6 +9,8 @@
 
 namespace core {
 
+struct EnemyDef;
+
 // A 模块内部的玩家状态，每场战斗通过 PlayerSetup 重新创建。
 class Player {
  public:
@@ -31,6 +33,23 @@ class Player {
   std::vector<std::string> relics_;
   BattleDeck deck_;
   std::vector<int> hand_;
+};
+
+class Enemy {
+ public:
+  explicit Enemy(const EnemyDef& definition);
+
+  const std::string& name() const;
+  int hp() const;
+  int max_hp() const;
+  // 敌人没有配置行动时返回 nullptr。
+  const Intent* intent() const;
+
+ private:
+  std::string name_;
+  int hp_;
+  int max_hp_;
+  std::vector<Intent> pattern_;
 };
 
 }  // namespace core
