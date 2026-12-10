@@ -1,7 +1,12 @@
 #include "SceneUtil.h"
 #include "SceneUtilInternal.h"
+#include "GamePalette.h"
 
 #include <algorithm>
+#include "ui/UIScale9Sprite.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "content/Content.h"
 #include "content/ContentInternal.h"
@@ -10,13 +15,92 @@ namespace uiutil {
 using namespace cocos2d;
 namespace {
 
+Label* GameLabel(const std::string& text, int size, bool title) {
+  const char* path = title ? "practice/fonts/SourceHanSerifCN-Bold.otf" :
+                             "practice/fonts/SourceHanSansCN-Medium.otf";
+  auto label = Label::createWithTTF(text, path, size);
+  if (!label) return Label::createWithSystemFont(text, kFont, size);
+  label->setLineHeight(size * 1.25f);
+  return label;
+}
+
+// 九宫格只拉伸中段，圆角在按钮、面板和卡片上保持一致。
+Node* Skin(const char* path, Size size, float radius) {
+  auto sprite = ui::Scale9Sprite::create(Rect(26, 26, 12, 12), path);
+  if (!sprite) return Node::create();
+  const float scale = radius / 24.f;
+  sprite->setContentSize(Size(size.width / scale, size.height / scale));
+  sprite->setScale(scale);
+  return sprite;
+}
+
+// 点击范围由菜单管理，按下轻压、松开回弹；取消点击时也能回到初始大小。
+class PressItem final : public MenuItemLabel {
+ public:
+  static PressItem* Make(Label* label, const std::function<void()>& click) {
+    auto item = new PressItem;
+    item->initWithLabel(label, [click](Ref*) { if (click) click(); });
+    item->autorelease();
+    return item;
+  }
+  void selected() override {
+    if (!isEnabled()) return;
+    MenuItem::selected();
+    if (auto light = getChildByName("light")) light->setVisible(true);
+    stopActionByTag(25);
+    if (MotionEnabled()) {
+      auto press = EaseSineOut::create(ScaleTo::create(.09f, .96f));
+      press->setTag(25);
+      runAction(press);
+    }
+  }
+  void unselected() override {
+    MenuItem::unselected();
+    if (auto light = getChildByName("light")) light->setVisible(false);
+    stopActionByTag(25);
+    if (!MotionEnabled()) { setScale(1); return; }
+    auto release = EaseBackOut::create(ScaleTo::create(.22f, 1));
+    release->setTag(25);
+    runAction(release);
+  }
+  void activate() override { MenuItem::activate(); }
+};
+
+void PressLight(MenuItemLabel* item, float radius) {
+  auto light = Surface(item, item->getContentSize(), item->getContentSize() / 2,
+                       {255, 255, 255, 33}, radius);
+  light->setName("light");
+  light->setLocalZOrder(5);
+  light->setVisible(false);
+}
+
+// 光斑只随正在指向的按钮移动。移动范围收在圆角内，不会照亮旁边的按钮。
+void PointerLight(MenuItemLabel* item) {
+  auto light = Sprite::create("practice/glint.png");
+  if (!light) return;
+  const auto size = item->getContentSize();
+  const float width = std::min(size.width - 12, 94.f);
+  light->setScaleX(width / 64);
+  light->setScaleY(34.f / 64);
+  light->setVisible(false);
+  item->addChild(light, 1);
+  auto mouse = EventListenerMouse::create();
+  mouse->onMouseMove = [item, light, size, width](EventMouse* e) {
+    const auto p = item->convertToNodeSpace({e->getCursorX(), e->getCursorY()});
+    bool inside = item->isEnabled() && Rect(0, 0, size.width, size.height).containsPoint(p);
+    for (Node* n = item; inside && n; n = n->getParent()) inside = n->isVisible();
+    light->setVisible(inside);
+    if (inside) light->setPosition(clampf(p.x, width/2, size.width-width/2),
+                                   clampf(p.y, 19.f, size.height-19.f));
+  };
+  item->getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, item);
+}
+
 // Menu 负责监听触摸事件。
 // 把菜单放在父节点原点，按钮位置就可以直接使用父节点坐标。
 MenuItemLabel* AddItem(Node* parent, Label* label, const Vec2& position,
                        const std::function<void()>& on_click) {
-  auto item = MenuItemLabel::create(label, [on_click](Ref*) {
-    if (on_click) on_click();
-  });
+  auto item = PressItem::Make(label, on_click);
   auto menu = Menu::createWithItem(item);
   menu->setPosition(Vec2::ZERO);
   parent->addChild(menu);
@@ -26,9 +110,95 @@ MenuItemLabel* AddItem(Node* parent, Label* label, const Vec2& position,
 
 }  // 匿名命名空间
 
+bool MotionEnabled() {
+#ifdef _WIN32
+  BOOL enabled = TRUE;
+  return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) || enabled;
+#else
+  return true;
+#endif
+}
+
+void Reveal(Node* node, float distance) {
+  // 当前坐标就是布局终点，只移动入场的短距离。
+  if (!MotionEnabled()) return;
+  const auto end = node->getPosition();
+  node->setPosition(end - Vec2(0, distance));
+  node->runAction(EaseCubicActionOut::create(MoveTo::create(.26f, end)));
+}
+
+Node* Surface(Node* parent, Size size, Vec2 center, Color4B color, float radius, bool rim) {
+  auto group = Node::create();
+  group->setPosition(center);
+  group->setCascadeOpacityEnabled(true);
+  group->setCascadeColorEnabled(true);
+  parent->addChild(group);
+  auto body = Skin("practice/round.png", size, radius);
+  body->setColor(Color3B(color));
+  body->setOpacity(color.a);
+  group->addChild(body);
+  if (rim) group->addChild(Skin("practice/edge.png", size, radius));
+  return group;
+}
+
+// 只为玻璃覆盖的区域使用低分辨率模糊图，实时文字和手牌始终清晰。
+void Frost(Node* parent, Size size, Vec2 center, float radius, Vec2 art_center, float art_width) {
+  auto art = Sprite::create("practice/belfry-frost.jpg");
+  if (art) {
+    auto mask = Skin("practice/round.png", size, radius);
+    auto clip = ClippingNode::create(mask);
+    clip->setAlphaThreshold(.45f);
+    clip->setPosition(center);
+    parent->addChild(clip);
+    art->setScale(art_width / art->getContentSize().width);
+    art->setPosition(art_center - center);
+    clip->addChild(art);
+  }
+  Surface(parent, size, center, palette::kGlass, radius, true);
+}
+
+void RoundedArt(Node* parent, const std::string& path, Size size, Vec2 center, float radius) {
+  auto art = Sprite::create(path);
+  if (!art) return;
+  auto clip = ClippingNode::create(Skin("practice/round.png", size, radius));
+  clip->setAlphaThreshold(.45f);
+  clip->setPosition(center);
+  parent->addChild(clip);
+  const auto src = art->getContentSize();
+  art->setScale(std::max(size.width / src.width, size.height / src.height));
+  clip->addChild(art);
+}
+
+void PageGround(Node* parent) {
+  MakePanel(parent, {960, 640}, {480, 320}, palette::kInk);
+  if (auto art = Sprite::create("practice/belfry-frost.jpg")) {
+    art->setPosition(480, 320);
+    art->setScale(960 / art->getContentSize().width);
+    art->setOpacity(54);
+    parent->addChild(art);
+  }
+}
+
+void BackButton(Node* parent, const std::function<void()>& action) {
+  auto item = MakePanelButton(parent, "", {54, 595}, 48, palette::kSecondary, action);
+  auto mark = DrawNode::create();
+  const Color4F white{Color4B(palette::kText)};
+  mark->drawSegment({27, 32}, {19, 24}, 1.6f, white);
+  mark->drawSegment({19, 24}, {27, 16}, 1.6f, white);
+  item->addChild(mark, 2);
+}
+
 Label* MakeLabel(Node* parent, const std::string& text, int size,
                  const Vec2& position, const Color3B& color) {
-  auto label = Label::createWithSystemFont(text, kFont, size);
+  auto label = GameLabel(text, size, size >= 28);
+  label->setTextColor(Color4B(color));
+  label->setPosition(position);
+  parent->addChild(label);
+  return label;
+}
+
+Label* MakeTitle(Node* parent, const std::string& text, int size, Vec2 position, Color3B color) {
+  auto label = GameLabel(text, size, true);
   label->setTextColor(Color4B(color));
   label->setPosition(position);
   parent->addChild(label);
@@ -46,12 +216,27 @@ LayerColor* MakePanel(Node* parent, const Size& size, const Vec2& center,
 
 MenuItemLabel* MakeButton(Node* parent, const std::string& text, const Vec2& position,
                           const std::function<void()>& on_click, int size) {
-  auto label = Label::createWithSystemFont(text, kFont, size);
+  auto label = GameLabel(text, size, size >= 28);
   auto item = AddItem(parent, label, position, on_click);
   // 文字四周各留出水平 16、垂直 9 的点击余量，短按钮也容易点中。
   const auto bounds = label->getContentSize();
-  item->setContentSize({bounds.width + 32, bounds.height + 18});
-  label->setPosition(16, 9);
+  item->setContentSize({bounds.width + 32, std::max(44.f, bounds.height + 12)});
+  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
+  label->setPosition(item->getContentSize() / 2);
+  PressLight(item, 18);
+  return item;
+}
+
+MenuItemLabel* MakeSegmentButton(Node* parent, const std::string& text, Vec2 center, float width,
+                                 const std::function<void()>& action) {
+  auto label = GameLabel(text, 18, false);
+  auto item = AddItem(parent, label, center, action);
+  item->setContentSize({width, 44});
+  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
+  // 思源黑体 18 号的字形比行框中心低约 3 像素，只上移文字，点击区保持居中。
+  label->setPosition(width / 2, 22 + 3);
+  label->setLocalZOrder(3);
+  PressLight(item, 20);
   return item;
 }
 
@@ -59,43 +244,34 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
                                  const std::function<void()>& on_click,
                                  bool enabled, const std::string& extra) {
   const auto& card = core::GetCard(card_id);
-  const Color3B ink(43, 36, 32);
   const Color3B accent = card.type == core::CardType::kSkill
-      ? Color3B(44, 85, 80) : Color3B(141, 53, 35);
-  auto title = Label::createWithSystemFont(card.name, "SimSun", 33);
+      ? palette::kCyan : palette::kOrange;
+  auto title = GameLabel(card.name, 27, true);
   // 用整张卡作为一个按钮。卡图、费用和说明都放在按钮内部，点击任一处都会选中同一张牌。
   auto item = AddItem(parent, title, position, on_click);
   item->setContentSize({224, 344});
   item->setDisabledColor({223, 219, 211});
 
-  MakePanel(item, {224, 344}, {112, 172}, {239, 222, 187, 255});
+  Surface(item, {224, 344}, {112, 172}, palette::kPanel, 21, true);
+
   const auto art_path = core::CardArtPath(card_id);
-  if (FileUtils::getInstance()->isFileExist(art_path)) {
-    auto art = Sprite::create(art_path);
-    if (art) {
-      // 从原图中央裁出正方形，再等比缩放，避免卡图变形。
-      const auto size = art->getContentSize();
-      const float edge = std::min(size.width, size.height);
-      art->setTextureRect({(size.width - edge) / 2, (size.height - edge) / 2, edge, edge});
-      art->setScale((extra.empty() ? 204 : 186) / edge);
-      art->setPosition(112, extra.empty() ? 178 : 195);
-      item->addChild(art);
-    }
-  }
+  const float edge = extra.empty() ? 194 : 182;
+  RoundedArt(item, art_path, {edge, edge}, {112, extra.empty() ? 180.f : 195.f}, 13);
   title->setLocalZOrder(3);
   title->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
   title->setPosition(13, 311);
-  title->setTextColor(Color4B(ink));
-  MakePanel(item, {44, 41}, {190, 312}, Color4B(accent));
-  MakeLabel(item, std::to_string(card.cost) + "费", 19, {190, 312}, {255, 236, 201});
+  title->setTextColor(Color4B(palette::kText));
+  Surface(item, {42, 32}, {188, 312}, Color4B(accent), 16);
+  MakeLabel(item, std::to_string(card.cost) + "费", 19, {188, 312}, Color3B(palette::kInk));
   auto type = MakeLabel(item, card.type == core::CardType::kAttack ? "攻击" : "技能",
                         14, {13, extra.empty() ? 59.f : 84.f}, accent);
   type->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
-  auto effect = MakeLabel(item, core::CardEffectText(card), 17, {13, extra.empty() ? 29.0f : 52.0f}, ink);
+  auto effect = MakeLabel(item, core::CardEffectText(card), 17, {13, extra.empty() ? 29.0f : 52.0f}, palette::kText);
   effect->setDimensions(198, 48);
   effect->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
   effect->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
-  if (!extra.empty()) MakeLabel(item, extra, 15, {112, 15}, ink);
+  if (!extra.empty()) MakeLabel(item, extra, 15, {112, 15}, palette::kMuted);
+  PressLight(item, 21);
   item->setEnabled(enabled && card.id >= 0);
   return item;
 }
@@ -104,12 +280,17 @@ MenuItemLabel* MakePanelButton(Node* parent, const std::string& text, Vec2 cente
                               Color4B color, const std::function<void()>& action) {
   // 彩色底板和点击区域共用尺寸与中心点，保证按钮边缘看得见的地方也能点。
   const Size size(width, 48);
-  MakePanel(parent, size, center, color);
-  auto item = MakeButton(parent, text, center, action, 20);
+  const bool primary = color == palette::kPrimary;
+  auto label = GameLabel(text, 18, false);
+  auto item = AddItem(parent, label, center, action);
   item->setContentSize(size);
-  auto label = item->getLabel();
+  Surface(item, size, size / 2, color, 24, !primary);
+  label->setLocalZOrder(3);
+  label->setTextColor(primary ? Color4B(palette::kInk) : Color4B(palette::kText));
   label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
-  label->setPosition(width / 2, size.height / 2);
+  label->setPosition(size / 2);
+  PressLight(item, 24);
+  PointerLight(item);
   return item;
 }
 

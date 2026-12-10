@@ -26,16 +26,26 @@ void CardTrial::Reset(core::CharacterId role) {
   *this = CardTrial{};
   rng_.seed(1789);  // 固定种子，方便用相同的抽牌顺序反复练习同一套连招。
   hand = core::CharacterCardIds(role);
-  draw_pile = core::GetCharacter(role).deck;
+  draw_pile = core::TrialCharacter(role).deck;
   std::shuffle(draw_pile.begin(), draw_pile.end(), rng_);
   message = role == core::CharacterId::kWarrior
-                ? "点击下方「钟锤击」试一次：消耗 1 能量，铜钟失去 6 点耐久。"
-                : "点击「滴毒」施加 3 层中毒。结束回合时结算毒伤，也可以用「催化」立即引爆。";
+                ? "先打「架盾」，再翻页看「卸甲锤」能打多少伤害。留着护盾能抵挡回击。"
+                : "先打「滴毒」，再翻页用「萃毒针」换回能量。留着毒层能在回合结束时造成伤害。";
 }
 
-// 选牌页的情报与实际战斗读取同一份行动序列，零表示蓄势。
-std::array<int, 3> CardTrial::EncounterPattern(bool final_bell) {
-  return final_bell ? std::array<int, 3>{{8, 0, 14}} : std::array<int, 3>{{5, 0, 9}};
+// 试玩、奖励预告和 A 的基础战斗共用铜钟数据。零攻回合显示为蓄势。
+const core::EnemyDef& TrialBell(bool final_bell) {
+  using core::IntentType;
+  static const core::EnemyDef first{"practice_first_bell", "初鸣", 24,
+      {{IntentType::kAttack, 5}, {IntentType::kAttack, 0}, {IntentType::kAttack, 9}}, ""};
+  static const core::EnemyDef final{"practice_final_bell", "镇塔洪钟", 42,
+      {{IntentType::kAttack, 8}, {IntentType::kAttack, 0}, {IntentType::kAttack, 14}}, ""};
+  return final_bell ? final : first;
+}
+
+int CardTrial::AttackAt(int index) const {
+  // 自由练习用固定的六点回击；构筑试炼依次读取敌人行动。
+  return bell_ ? bell_->pattern[index % bell_->pattern.size()].value : 6;
 }
 
 // 这两座铜钟供 D 模块的构筑试炼使用，正式敌人的行动由战斗模块处理。
@@ -45,8 +55,8 @@ void CardTrial::BeginEncounter(const core::PlayerSetup& player, bool final_bell,
   player_hp = player.hp;
   player_max = player.max_hp;
   relics = player.relics;
-  target_max = target_hp = final_bell ? 42 : 24;
-  strikes_ = EncounterPattern(final_bell);
+  bell_ = &TrialBell(final_bell);
+  target_max = target_hp = bell_->hp;
   rng_.seed(seed);
   draw_pile = player.deck;
   std::shuffle(draw_pile.begin(), draw_pile.end(), rng_);
@@ -130,6 +140,28 @@ std::string CardTrial::Unavailable(int id) const {
   return {};
 }
 
+CardAmounts CardTrial::Preview(const core::CardDef& card) const {
+  const auto& rules = core::GetTrialCardRules(card.id);
+  CardAmounts result;
+  result.block_spent = std::min(block, rules.max_block_for_damage);
+  result.poison_spent = card.consume_poison ? poison : std::min(poison, rules.max_poison_for_block);
+  result.block_gained = card.block + result.poison_spent * rules.block_per_poison;
+  // 力量与易伤作用于每次基础攻击。花盾和引爆的追加伤害只结算一次。
+  int per_hit = card.damage > 0 ? card.damage + strength : 0;
+  if (vulnerable > 0) per_hit += per_hit / 2;
+  int bonus = result.block_spent * core::kDamagePerShieldSpent;
+  if (card.consume_poison) bonus += result.poison_spent * rules.damage_per_poison;
+  result.damage = std::min(target_hp, per_hit * card.hits + bonus);
+  result.energy_gained = card.energy;
+  // 萃毒针必须先付费。出牌前够两层才换能量，不会扣掉单独的一层。
+  if (rules.poison_for_energy > 0 && poison >= rules.poison_for_energy) {
+    result.poison_spent = rules.poison_for_energy;
+    ++result.energy_gained;
+  }
+  result.draw = card.draw + (poison > 0 ? rules.draw_if_poisoned : 0);
+  return result;
+}
+
 bool CardTrial::Play(int id, int slot) {
   const auto reason = Unavailable(id);
   if (!reason.empty()) {
@@ -139,36 +171,29 @@ bool CardTrial::Play(int id, int slot) {
   const auto& card = core::GetCard(id);
   // 战场传入手牌位置，先核对这一格的牌号再扣费。牌册只传牌号，就取手中第一张同名牌。
   if (slot >= 0 && (static_cast<size_t>(slot) >= hand.size() || hand[slot] != id)) return false;
+  // 和牌面预览一样，先用出牌前的状态计算效果，避免本牌刚施加的毒触发自己的额外抽牌。
+  const auto effect = Preview(card);
   hand.erase(slot < 0 ? std::find(hand.begin(), hand.end(), id) : hand.begin() + slot);
   energy -= card.cost;
-  // 以出牌前的毒层判断续毒和消耗量，避免本牌刚施加的毒触发自己的额外抽牌。
-  const auto& rules = core::GetTrialCardRules(id);
-  const int old_poison = poison;
-  const int spent = card.consume_poison ? old_poison : std::min(old_poison, rules.max_poison_for_block);
-  const int gained_block = card.block + spent * rules.block_per_poison;
-  // 力量和已有易伤逐击计算，易伤的半点向下取整。催化在攻击后追加毒层伤害。
-  int per_hit = card.damage > 0 ? card.damage + strength : 0;
-  if (vulnerable > 0) per_hit += per_hit / 2;
-  const int damage = std::min(target_hp, per_hit * card.hits + (card.consume_poison ? spent * rules.damage_per_poison : 0));
-  target_hp -= damage;
-  poison += card.poison - spent;
+  target_hp -= effect.damage;
+  poison += card.poison - effect.poison_spent;
   vulnerable += card.vulnerable;
-  energy += card.energy;  // 先支付卡面费用，再返还能量，本回合可以超过起始的 3 点。
-  block += gained_block;
+  energy += effect.energy_gained;
+  block += effect.block_gained - effect.block_spent;
   strength += card.strength;
   retain = retain || card.retain_block;
-  const int requested = card.draw + (old_poison > 0 ? rules.draw_if_poisoned : 0);
-  const int drawn = Draw(requested);
+  const int drawn = Draw(effect.draw);
   discard.push_back(id);  // 先结算抽牌再弃掉当前牌，防止洗牌时立刻抽回它。
   message = card.name + "已打出。";
-  if (damage > 0) message += "铜钟失去 " + std::to_string(damage) + " 点耐久。";
-  if (spent) message += "消耗 " + std::to_string(spent) + " 层毒。";
-  if (gained_block) message += "获得 " + std::to_string(gained_block) + " 点护盾。";
+  if (effect.damage) message += "铜钟失去 " + std::to_string(effect.damage) + " 点耐久。";
+  if (effect.poison_spent) message += "消耗 " + std::to_string(effect.poison_spent) + " 层毒。";
+  if (effect.block_spent) message += "消耗 " + std::to_string(effect.block_spent) + " 点护盾。";
+  if (effect.block_gained) message += "获得 " + std::to_string(effect.block_gained) + " 点护盾。";
   if (card.poison) message += "中毒 +" + std::to_string(card.poison) + "。";
   if (card.vulnerable) message += "易伤 +" + std::to_string(card.vulnerable) + "。";
-  if (card.energy) message += "能量 +" + std::to_string(card.energy) + "。";
+  if (effect.energy_gained) message += "能量 +" + std::to_string(effect.energy_gained) + "。";
   if (card.strength) message += "力量 +" + std::to_string(card.strength) + "。";
-  if (requested) message += "抽到 " + std::to_string(drawn) + " 张牌。";
+  if (effect.draw) message += "抽到 " + std::to_string(drawn) + " 张牌。";
   if (target_hp == 0) message += "铜钟已击破。";
   Record(message);
   if (!Finished()) TriggerRelics(core::RelicTrigger::kCardPlayed, &card);

@@ -12,13 +12,18 @@
 namespace core {
 
 struct CardDef;
+struct CharacterDef;
+constexpr int kDamagePerShieldSpent = 2;
 // 扩展效果先用于 D 的试玩。旧牌缺省每层毒追加 1 伤，其余条件效果为零。
 struct TrialCardRules {
   int draw_if_poisoned = 0;
   int damage_per_poison = 1;
   int block_per_poison = 0;
   int max_poison_for_block = 0;
+  int max_block_for_damage = 0;  // 每消耗一点已有护盾，追加两点伤害。
+  int poison_for_energy = 0;     // 凑足这些毒层才扣除，并返还一点能量。
 };
+CharacterDef TrialCharacter(CharacterId role);
 const TrialCardRules& GetTrialCardRules(int id);
 std::string CardArtPath(int id);
 std::vector<int> TrialRewardOffers(CharacterId role, unsigned seed);

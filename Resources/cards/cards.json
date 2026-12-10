@@ -11,7 +11,9 @@
   {"id": 10, "name": "催化", "type": "attack", "cost": 1, "damage": 5, "consume_poison": true, "owner": "herbalist", "starter": 1, "reward": true},
   {"id": 11, "name": "锈针", "type": "attack", "cost": 1, "damage": 4, "poison": 2, "owner": "herbalist", "starter": 0, "reward": true},
   {"id": 12, "name": "理药", "type": "skill", "cost": 0, "draw": 2, "owner": "herbalist", "starter": 0, "reward": true},
-  {"id": 13, "name": "续毒", "type": "skill", "cost": 1, "poison": 2, "draw_if_poisoned": 1, "art_id": 9, "owner": "herbalist", "trial_reward": true},
-  {"id": 14, "name": "烈性催化", "type": "attack", "cost": 2, "damage": 4, "consume_poison": true, "damage_per_poison": 2, "art_id": 10, "owner": "herbalist", "trial_reward": true},
-  {"id": 15, "name": "淬毒护衣", "type": "skill", "cost": 1, "block": 4, "max_poison_for_block": 2, "block_per_poison": 3, "art_id": 8, "owner": "herbalist", "trial_reward": true}
+  {"id": 13, "name": "续毒", "type": "skill", "cost": 1, "poison": 2, "draw_if_poisoned": 1, "owner": "herbalist", "trial_reward": true},
+  {"id": 14, "name": "烈性催化", "type": "attack", "cost": 2, "damage": 4, "consume_poison": true, "damage_per_poison": 2, "owner": "herbalist", "trial_reward": true},
+  {"id": 15, "name": "淬毒护衣", "type": "skill", "cost": 1, "block": 4, "max_poison_for_block": 2, "block_per_poison": 3, "owner": "herbalist", "trial_reward": true},
+  {"id": 16, "name": "卸甲锤", "type": "attack", "cost": 1, "damage": 5, "max_block_for_damage": 4, "owner": "warden", "trial_replaces": 1},
+  {"id": 17, "name": "萃毒针", "type": "attack", "cost": 1, "damage": 4, "poison_for_energy": 2, "owner": "herbalist", "trial_replaces": 7}
 ]

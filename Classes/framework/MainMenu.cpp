@@ -1,24 +1,25 @@
+#include "GamePalette.h"
 #include "MainMenu.h"
 
 #include <algorithm>
 #include <map>
+#include <array>
 #include <string>
 
 #include "SceneUtil.h"
 #include "SceneUtilInternal.h"
 #include "content/Content.h"
+#include "content/ContentInternal.h"
 #include "world/Run.h"
 
 namespace {
 using namespace cocos2d;
-const Color3B kPaper(243, 225, 191), kMuted(208, 202, 179), kGold(239, 181, 105);
-const Color4B kInk(29, 36, 36, 255), kPanel(42, 52, 50, 255);
-const Color4B kRed(133, 57, 38, 255), kGreen(54, 90, 79, 255);
+using namespace palette;
 
 Label* Text(Node* parent, const std::string& text, int size, float x, float y,
-            Color3B color = kPaper, bool title = false) {
-  auto label = uiutil::MakeLabel(parent, text, size, {x, y}, color);
-  if (title) label->setSystemFontName("SimSun");
+            Color3B color = kText, bool title = false) {
+  auto label = title ? uiutil::MakeTitle(parent, text, size, {x, y}, color)
+                     : uiutil::MakeLabel(parent, text, size, {x, y}, color);
   label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
   return label;
 }
@@ -36,66 +37,71 @@ void Backdrop(Scene* scene) {
 }
 
 void DeckList(Node* parent, const core::CharacterDef& role, float x, float top, float width) {
-  Text(parent, "初始牌组 · " + std::to_string(role.deck.size()) + " 张", 18, x, top, kGold);
+  Text(parent, "初始牌组 · " + std::to_string(role.deck.size()) + " 张", 18, x, top, kCyan);
   // 总张数取自原始牌组。这里按编号合并重复项，让玩家可以逐行比较两位角色的起始牌。
   std::map<int, int> copies;
   for (int id : role.deck) ++copies[id];
   int row = 0;
   for (const auto& entry : copies) {
-    const float y = top - 38 - 32 * row++;
+    const float y = top - 35 - 27 * row++;
     Text(parent, core::GetCard(entry.first).name, 18, x, y);
     auto count = Text(parent, "× " + std::to_string(entry.second), 17, x + width, y, kMuted);
     count->setAnchorPoint(Vec2::ANCHOR_MIDDLE_RIGHT);
   }
 }
 
-void CharacterPanel(Scene* scene, const core::CharacterDef& role, float x, const StartSolo& start) {
+Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSolo& start) {
+  using namespace uiutil;
   const bool warden = role.id == core::CharacterId::kWarrior;
-  // x 是角色栏的左边界。头像、说明和按钮都相对它摆放，左右两栏就能共用这套排版。
-  const float left = x + 24;
-  uiutil::MakePanel(scene, {426, 444}, {x + 213, 294}, kPanel);
-  auto art = Sprite::create(warden ? "cards/1.jpg" : "cards/9.jpg");
-  if (art) {
-    const auto size = art->getContentSize();
-    const float edge = std::min(size.width, size.height);
-    art->setTextureRect({(size.width - edge) / 2, (size.height - edge) / 2, edge, edge});
-    art->setScale(82 / edge);
-    art->setPosition(left + 41, 452);
-    scene->addChild(art);
-  }
-  Text(scene, role.name, 34, left + 101, 471, kPaper, true);
-  Text(scene, "初始生命   " + std::to_string(role.max_hp), 17, left + 102, 432, kMuted);
-  Text(scene,
-       warden ? "用护盾挡下回击，用力量强化连击。" : "叠加中毒持续削弱敌人，也可用催化引爆。", 17,
-       left, 378, kPaper);
-  uiutil::MakePanel(scene, {378, 1}, {x + 213, 349}, {95, 102, 88, 255});
-  DeckList(scene, role, left, 318, 378);
-  // 卡表缺失或该角色未配置起始牌时，留在选人页并给出可定位的原因。
+  auto pane = Node::create();
+  scene->addChild(pane);
+  Surface(pane, {872, 440}, {480, 292}, kPanel, 30, true);
+  RoundedArt(pane, warden ? "practice/warden.jpg" : "practice/herbalist.jpg",
+             {294, 306}, {221, 327}, 22);
+  Text(pane, role.name, 43, 401, 466, kText, true);
+  Text(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
+  Text(pane, warden ? "用盾换伤害，或留下护盾抵挡回击。" :
+                      "用毒层换能量，或让余毒在回合末发作。", 18, 404, 378);
+  MakePanel(pane, {469, 1}, {638, 347}, kLine);
+  DeckList(pane, role, 405, 315, 460);
+  // 两个角色共用同一个出发位置。选中的面板可见时，它的按钮才会收取点击。
+  auto enter = MakePanelButton(pane, "以" + role.name + "出发", {221, 123}, 274, kPrimary,
+      [id = role.id, start] { core::Run::Get().NewGame(id); start(id); });
   if (role.deck.empty()) {
-    Text(scene, "起始牌组为空，请检查 cards/cards.json", 17, left, 252, kGold);
-    uiutil::MakePanelButton(scene, "暂时无法出发", {x + 213, 122}, 378, kInk, {})->setEnabled(false);
-    return;
+    enter->setEnabled(false);
+    Text(pane, "起始牌组为空，请检查卡表", 16, 405, 105, kOrange);
   }
-  const auto id = role.id;
-  uiutil::MakePanelButton(scene, "以" + role.name + "出发", {x + 213, 122}, 378,
-                          warden ? kRed : kGreen, [id, start] {
-                            // 先让 B 模块建立本局状态和种子，再进入该角色的试炼。
-                            core::Run::Get().NewGame(id);
-                            start(id);
-                          });
+  return pane;
 }
 
 Scene* CharacterSelect(const StartSolo& start) {
+  using namespace uiutil;
   auto scene = Scene::create();
-  uiutil::MakePanel(scene, {960, 640}, {480, 320}, kInk);
-  Text(scene, "选择角色", 39, 40, 571, kPaper, true);
-  Text(scene, "两战构筑试炼 · 首战后选牌，带着剩余生命挑战洪钟。", 16, 42, 534, kMuted);
-  uiutil::MakePanelButton(scene, "返回主菜单", {837, 568}, 162, kPanel,
-                          [] { Director::getInstance()->popScene(); });
-  const auto& roles = core::Characters();
-  for (size_t i = 0; i < roles.size(); ++i) {
-    CharacterPanel(scene, roles[i], 40.0f + i * 454.0f, start);
-  }
+  PageGround(scene);
+  BackButton(scene, [] { Director::getInstance()->popScene(); });
+  Text(scene, "选择角色", 35, 96, 595, kText, true);
+  Text(scene, "首战后可选一张牌，带着剩余生命挑战洪钟。", 17, 48, 544, kMuted);
+  std::array<Node*, 2> panes = {{
+      CharacterPanel(scene, core::TrialCharacter(core::CharacterId::kWarrior), start),
+      CharacterPanel(scene, core::TrialCharacter(core::CharacterId::kPoisoner), start)}};
+  panes[1]->setVisible(false);
+  Surface(scene, {224, 48}, {803, 591}, kPanel, 24, true);
+  auto active = Surface(scene, {106, 40}, {749, 591}, kSecondary, 20, true);
+  auto choose = [panes, active](int index) {
+    if (panes[index]->isVisible()) return;
+    panes[1-index]->setVisible(false);
+    panes[index]->setVisible(true);
+    panes[index]->stopAllActions();
+    panes[index]->setPosition(Vec2::ZERO);
+    Reveal(panes[index], 9);
+    const Vec2 target(index ? 857.f : 749.f, 591);
+    active->stopAllActions();
+    if (MotionEnabled()) active->runAction(EaseSineOut::create(MoveTo::create(.18f, target)));
+    else active->setPosition(target);
+  };
+  MakeSegmentButton(scene, "守钟人", {749, 591}, 108, [choose] { choose(0); });
+  MakeSegmentButton(scene, "雾药师", {857, 591}, 108, [choose] { choose(1); });
+  Reveal(panes[0]);
   return scene;
 }
 }  // 匿名命名空间
@@ -105,19 +111,29 @@ cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_practice, const
                                const std::function<void()>& open_relic_demo) {
   auto scene = cocos2d::Scene::create();
   Backdrop(scene);
-  uiutil::MakePanel(scene, {350, 428}, {217, 272}, {27, 34, 34, 246});
-  Text(scene, "雾钟塔", 64, 65, 407, kPaper, true);
-  Text(scene, "单人卡组冒险", 20, 70, 342, kGold);
-  uiutil::MakePanelButton(scene, "开始冒险", {217, 254}, 294, kRed, [start] {
-    cocos2d::Director::getInstance()->pushScene(CharacterSelect(start));
+  // 渐暗的画面下沿承托标题。常用入口和两个练习入口共享悬浮栏，铜钟留在画面中心。
+  auto shade = LayerGradient::create({9, 20, 32, 12}, {6, 14, 24, 228}, {0, -1});
+  scene->addChild(shade);
+  auto hero = Node::create();
+  scene->addChild(hero);
+  Text(hero, "单人卡组冒险", 20, 60, 299, kCyan);
+  Text(hero, "雾钟塔", 82, 52, 230, kText, true);
+  uiutil::Reveal(hero, 16);
+  auto dock = Node::create();
+  scene->addChild(dock);
+  uiutil::Frost(dock, {864, 86}, {480, 92}, 38, {480, 320}, 960);
+  uiutil::MakePanelButton(dock, "开始冒险    →", {206, 92}, 272, kPrimary, [start] {
+    Director::getInstance()->pushScene(CharacterSelect(start));
   });
   const auto& roles = core::Characters();
   const bool ready = std::any_of(roles.begin(), roles.end(),
                                  [](const core::CharacterDef& role) { return !role.deck.empty(); });
-  uiutil::MakePanelButton(scene, "钟楼练习场", {217, 185}, 294, ready ? kGreen : kInk,
-                          open_practice)->setEnabled(ready);
-  if (open_relic_demo && !core::GetCharacter(core::CharacterId::kPoisoner).deck.empty())
-    uiutil::MakePanelButton(scene, "雾药师 · 遗物演练", {217, 116}, 294, kPanel, open_relic_demo);
-  if (!ready) Text(scene, "请检查卡表 cards/cards.json", 16, 71, 111, kGold);
+  uiutil::MakeButton(dock, "钟楼练习场", {472, 92}, open_practice, 21)->setEnabled(ready);
+  if (open_relic_demo && !core::GetCharacter(core::CharacterId::kPoisoner).deck.empty()) {
+    uiutil::MakePanel(dock, {1, 25}, {617, 92}, {180, 212, 216, 105});
+    uiutil::MakeButton(dock, "雾药师 · 遗物演练", {763, 92}, open_relic_demo, 20);
+  }
+  if (!ready) Text(scene, "请检查卡表 cards/cards.json", 16, 60, 155, kOrange);
+  uiutil::Reveal(dock, 14);
   return scene;
 }

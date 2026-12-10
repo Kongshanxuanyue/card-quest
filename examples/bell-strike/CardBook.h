@@ -32,6 +32,6 @@ class CardBook final : public cocos2d::Layer {
   int page_ = 0;
   std::vector<Row> rows_;
   cocos2d::MenuItemLabel *warden_, *herbalist_, *next_;
-  cocos2d::LayerColor* highlight_;
+  cocos2d::Node *highlight_, *role_mark_;
   cocos2d::Label *instruction_, *status_;
 };

@@ -12,6 +12,7 @@ class HandView final : public cocos2d::Node {
   void Setup(std::function<void(int, int)> play);
   void Show(const CardTrial& trial, core::CharacterId role, bool build);
   void ClearHover();
+  void PlayFeedback(int id, int hand_index);
   void onExit() override;
 
  private:

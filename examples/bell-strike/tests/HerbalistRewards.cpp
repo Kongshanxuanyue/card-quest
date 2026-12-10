@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <set>
 #include "../CardTrial.h"
+#include "content/Battle.h"
 #include "content/ContentInternal.h"
 
 namespace {
@@ -90,6 +91,46 @@ void TestRewardPool() {
   Check(core::SelectTrialOffers(herbalist, {9,9}, 4) == std::vector<int>{9}, "single repeated offer");
 }
 
+void TestSignatureCards() {
+  for (auto role : {core::CharacterId::kWarrior, core::CharacterId::kPoisoner}) {
+    const auto deck = core::TrialCharacter(role).deck;
+    const int id = role == core::CharacterId::kWarrior ? 16 : 17;
+    Check(deck.size() == 10 && std::count(deck.begin(), deck.end(), id) == 1, "one signature in ten");
+    const auto& base = core::GetCharacter(role).deck;
+    Check(std::find(base.begin(), base.end(), id) == base.end(), "original team deck preserved");
+  }
+  for (int shield : {0, 2, 4, 7}) {
+    auto trial = WithCard(16, 0);
+    trial.block = shield;
+    const int spent = std::min(shield, 4);
+    const auto expected = trial.Preview(core::GetCard(16));
+    Check(expected.damage == 5 + 2 * spent && trial.block == shield, "shield preview is read only");
+    Check(trial.Play(16) && trial.block == shield - spent && trial.target_hp == 42 - expected.damage,
+          "shield strike matches preview");
+  }
+  for (int stacks : {0, 1, 2, 4}) {
+    auto trial = WithCard(17, stacks);
+    Check(trial.Play(17) && trial.poison == (stacks < 2 ? stacks : stacks - 2) &&
+          trial.energy == (stacks < 2 ? 1 : 2) && trial.target_hp == 38, "extract exact poison cost");
+  }
+  auto empty = WithCard(17, 2);
+  empty.energy = 0;
+  Check(!empty.Play(17) && empty.poison == 2 && empty.hand.size() == 1, "cannot refund before payment");
+}
+
+// 用团队接口跑一场只含基础攻击的战斗，核对最新 A 能读到试玩铜钟并完成回合。
+void TestTeamBattle() {
+  const auto role = core::GetCharacter(core::CharacterId::kWarrior);
+  core::PlayerSetup setup{role.id, role.name, 50, 50, {1,1,1,1,1}, {}};
+  core::Battle battle;
+  battle.Setup({setup}, TrialBell(false).id, 123);
+  battle.Start();
+  std::string error;
+  for (int i = 0; i < 3; ++i) Check(battle.PlayCard(0, 0, &error), "team battle basic attack");
+  Check(!battle.PlayCard(0, 0, &error), "team battle energy exhausted");
+  Check(battle.EndTurn(0, &error) && battle.PlayCard(0, 0, &error) && battle.win(), "team battle win");
+}
+
 // 固定首战结束时的生命和种子，分别走拿三种牌和跳过四条路径，对照第二战的整副牌与实际起手。
 void TestSecondEncounter() {
   auto player = RelicDemoPlayer();
@@ -137,6 +178,8 @@ int main() {
   TestCards();
   TestRewardPool();
   TestSecondEncounter();
-  if (!failures) std::puts("PASS herbalist card rules, reward selection and seeded second encounters");
+  TestSignatureCards();
+  TestTeamBattle();
+  if (!failures) std::puts("PASS signature cards, rewards, second encounters and team combat");
   return failures ? 1 : 0;
 }

@@ -20,6 +20,7 @@ struct CardEntry {
   bool reward = false;
   bool trial_reward = false;
   int art_id = -1;
+  int trial_replaces = -1;
   TrialCardRules rules;
 };
 
@@ -78,6 +79,9 @@ std::vector<CardEntry> LoadCards() {
         !ReadOptionalInt(row, "damage_per_poison", 1, entry.rules.damage_per_poison) ||
         !ReadOptionalInt(row, "block_per_poison", 0, entry.rules.block_per_poison) ||
         !ReadOptionalInt(row, "max_poison_for_block", 0, entry.rules.max_poison_for_block) ||
+        !ReadOptionalInt(row, "trial_replaces", 0, entry.trial_replaces) ||
+        !ReadOptionalInt(row, "max_block_for_damage", 0, entry.rules.max_block_for_damage) ||
+        !ReadOptionalInt(row, "poison_for_energy", 1, entry.rules.poison_for_energy) ||
         !ReadOptionalBool(row, "retain_block", card.retain_block) ||
         !ReadOptionalBool(row, "consume_poison", card.consume_poison)) {
       CCLOG("Invalid card record in cards/cards.json");
@@ -97,6 +101,7 @@ std::vector<CardEntry> LoadCards() {
     if ((type != "attack" && type != "skill") ||
         ((entry.rules.block_per_poison > 0) != (entry.rules.max_poison_for_block > 0)) ||
         (card.consume_poison && entry.rules.block_per_poison > 0) ||
+        (entry.rules.poison_for_energy > 0 && (card.consume_poison || entry.rules.block_per_poison > 0)) ||
         (entry.rules.damage_per_poison != 1 && !card.consume_poison) ||
         !(card.damage || card.block || card.poison || card.draw || card.strength ||
           card.energy || card.vulnerable || card.retain_block || card.consume_poison) ||
@@ -177,6 +182,10 @@ std::vector<int> RewardCardIds(CharacterId id) {
 
 std::string RewardDirectionText(int id) {
   const auto& card = GetCard(id);
+  if (card.hits > 1) return "连击";
+  if (card.retain_block) return "留盾";
+  if (card.strength > 0) return "力量";
+  if (card.damage > 0 && card.block > 0) return "攻防";
   switch (StyleOf(card)) {
     case RewardStyle::Poison: return "叠毒";
     case RewardStyle::Burst: return "引爆";
@@ -266,6 +275,17 @@ std::string CharacterName(CharacterId id) {
   return GetCharacter(id).name;
 }
 
+// 试玩用招牌牌替换一张基础牌。正式角色表继续供 A/B 使用，遗物教学也能复现原来的起手。
+CharacterDef TrialCharacter(CharacterId role) {
+  auto result = GetCharacter(role);
+  for (const auto& entry : Entries()) {
+    if (entry.owner != role || entry.trial_replaces < 0) continue;
+    auto slot = std::find(result.deck.begin(), result.deck.end(), entry.trial_replaces);
+    if (slot != result.deck.end()) *slot = entry.card.id;
+  }
+  return result;
+}
+
 // 用同一张牌的数值拼出效果说明。一张牌可以同时有伤害和护盾，两个效果都要显示在手牌、牌册和奖励页。
 std::string CardEffectText(const CardDef& card) {
   if (card.id < 0) return "卡牌数据不可用";
@@ -283,6 +303,10 @@ std::string CardEffectText(const CardDef& card) {
   if (card.strength > 0) text += "力量 +" + std::to_string(card.strength) + "，每击增伤。";
   if (card.retain_block) text += "下回合保留剩余护盾。";
   const auto& rules = GetTrialCardRules(card.id);
+  if (rules.max_block_for_damage) text += "花至多" + std::to_string(rules.max_block_for_damage) +
+      "盾，每盾追加" + std::to_string(kDamagePerShieldSpent) + "伤。";
+  if (rules.poison_for_energy) text += "满" + std::to_string(rules.poison_for_energy) + "毒时，扣" +
+      std::to_string(rules.poison_for_energy) + "毒返1能量。";
   if (rules.draw_if_poisoned) text += "原有毒则抽" + std::to_string(rules.draw_if_poisoned) + "张。";
   if (card.consume_poison) text += "耗尽毒层，每层追加" + std::to_string(rules.damage_per_poison) + "伤害。";
   if (rules.block_per_poison) text += "花至多" + std::to_string(rules.max_poison_for_block) +

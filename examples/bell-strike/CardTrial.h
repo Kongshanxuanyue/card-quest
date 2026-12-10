@@ -8,16 +8,22 @@
 
 // 演练和正式战斗可以读取同一份角色、牌组和遗物配置。
 core::PlayerSetup RelicDemoPlayer();
+const core::EnemyDef& TrialBell(bool final_bell);
+
+// 预览只计算数值，真正出牌时才扣费、移牌和触发遗物。
+struct CardAmounts {
+  int damage = 0, block_gained = 0, block_spent = 0, poison_spent = 0;
+  int energy_gained = 0, draw = 0;
+};
 
 // 本地试玩用这套状态演练出牌。正式战斗和联机回合由 Battle 管理。
 struct CardTrial {
   void Reset(core::CharacterId role);
   void BeginEncounter(const core::PlayerSetup& player, bool final_bell, unsigned seed);
-  static std::array<int, 3> EncounterPattern(bool final_bell);
-  // 回合编号从 1 开始，数组下标从 0 开始。用余数循环读取铜钟本回合和下一回合的攻击值，0 表示蓄势。
-  int Incoming() const { return strikes_[(turn - 1) % strikes_.size()]; }
-  int NextIncoming() const { return strikes_[turn % strikes_.size()]; }
+  int Incoming() const { return AttackAt(turn - 1); }
+  int NextIncoming() const { return AttackAt(turn); }
   int ProjectedLoss() const;
+  CardAmounts Preview(const core::CardDef& card) const;
   bool Play(int id, int slot = -1);
   void EndTurn();
   bool Finished() const { return player_hp == 0 || target_hp == 0; }
@@ -39,7 +45,8 @@ struct CardTrial {
   int Draw(int count);
   void TriggerRelics(core::RelicTrigger timing, const core::CardDef* played = nullptr);
   void Record(const std::string& event);
-  std::array<int, 3> strikes_{{6, 6, 6}};
+  int AttackAt(int index) const;
+  const core::EnemyDef* bell_ = nullptr;
   std::mt19937 rng_;
 };
 

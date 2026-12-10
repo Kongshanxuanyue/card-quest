@@ -45,6 +45,9 @@ add_executable(BellStrikePractice
     "${battle_dir}/Battle.cpp"
     "${battle_dir}/BattleDeck.cpp"
     "${net_dir}/NetSession.cpp"
+    "${net_dir}/NetCommon.cpp"
+    "${net_dir}/NetClient.cpp"
+    "${net_dir}/NetHost.cpp"
     "${cardquest_root}/Classes/framework/MainMenu.cpp"
     "${cardquest_root}/Classes/framework/RewardScene.cpp"
     "${cardquest_root}/Classes/content/Content.cpp"
@@ -68,8 +71,9 @@ add_dependencies(BellStrikePractice BellStrikeAssets)
 
 # 显式构建这个目标即可验证卡表和试玩结算；测试与试玩共用同一份资源和运行库。
 add_executable(HerbalistRewardsCheck EXCLUDE_FROM_ALL tests/HerbalistRewards.cpp
-    CardTrial.cpp "${cardquest_root}/Classes/content/Content.cpp")
-target_include_directories(HerbalistRewardsCheck PRIVATE "${cardquest_root}/Classes")
+    CardTrial.cpp "${cardquest_root}/Classes/content/Content.cpp"
+    "${battle_dir}/Battle.cpp" "${battle_dir}/BattleDeck.cpp" "${enemy_catalog}")
+target_include_directories(HerbalistRewardsCheck PRIVATE "${run_dir}" "${cardquest_root}/Classes")
 target_link_libraries(HerbalistRewardsCheck PRIVATE cocos2d)
 use_cocos2dx_compile_define(HerbalistRewardsCheck)
 if(MSVC)
