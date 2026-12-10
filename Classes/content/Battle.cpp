@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "BattleInternal.h"
+#include "Content.h"
 
 namespace core {
 namespace {
@@ -97,9 +98,18 @@ void Battle::Start() {
   }
 
   for (Player& player : impl_->players) {
+    std::size_t opening_hand_size = kOpeningHandSize;
+    for (const std::string& relic_id : player.relics()) {
+      const RelicDef& relic = GetRelic(relic_id);
+      if (relic.trigger == RelicTrigger::kBattleStart &&
+          relic.effect == RelicEffect::kDrawStart && relic.value > 0) {
+        opening_hand_size += static_cast<std::size_t>(relic.value);
+      }
+    }
+
     const std::size_t hand_count = player.hand().size();
-    if (hand_count < kOpeningHandSize) {
-      player.DrawToHand(kOpeningHandSize - hand_count);
+    if (hand_count < opening_hand_size) {
+      player.DrawToHand(opening_hand_size - hand_count);
     }
   }
   impl_->started = true;
