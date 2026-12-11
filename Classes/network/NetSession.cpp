@@ -40,6 +40,14 @@ bool NetSession::PeerOnline() const {
   return impl_->host_mode ? impl_->host.HasClient() : impl_->client.IsConnected();
 }
 
+bool NetSession::IsHost() const {
+  return impl_->host_mode;
+}
+
+bool NetSession::Started() const {
+  return impl_->started;
+}
+
 void NetSession::Send(const std::string& line) {
   if (!impl_->started) return;
   if (impl_->host_mode) {
