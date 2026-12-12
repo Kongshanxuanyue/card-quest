@@ -151,6 +151,26 @@ const std::vector<std::vector<MapNode>>& Run::map() const {
 
 const std::vector<RunPlayer>& Run::players() const { return impl_->players; }
 
+void Run::SetHp(int player_index, int hp) {
+  if (player_index < 0 ||
+      static_cast<std::size_t>(player_index) >= impl_->players.size()) {
+    return;
+  }
+
+  auto& player = impl_->players[static_cast<std::size_t>(player_index)];
+  player.hp = std::max(0, std::min(hp, player.max_hp));
+}
+
+std::vector<PlayerSetup> Run::MakeSetups() const {
+  std::vector<PlayerSetup> setups;
+  setups.reserve(impl_->players.size());
+  for (const auto& player : impl_->players) {
+    setups.push_back({player.id, player.name, player.hp, player.max_hp,
+                      player.deck, player.relics});
+  }
+  return setups;
+}
+
 int Run::chosen_node() const { return impl_->chosen_node; }
 
 int Run::arrived_node() const { return impl_->arrived_node; }
