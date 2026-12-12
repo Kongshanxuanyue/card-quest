@@ -39,6 +39,15 @@ const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
   return &map[floor_index][node_index];
 }
 
+void AppendCardIds(std::string& snapshot, const std::vector<int>& cards) {
+  for (std::size_t i = 0; i < cards.size(); ++i) {
+    if (i != 0) {
+      snapshot += ',';
+    }
+    snapshot += std::to_string(cards[i]);
+  }
+}
+
 }  // namespace
 
 bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,
@@ -58,6 +67,7 @@ struct Run::Impl {
   int floor = 0;
   int chosen_node = -1;
   int arrived_node = -1;
+  int vote_node = -1;
   bool cooperative = false;
   bool chapter_finished = false;
   std::vector<RunPlayer> players;
@@ -248,6 +258,37 @@ std::vector<LootDrop> Run::RollLoot() {
 
 const std::vector<LootDrop>& Run::last_loot() const { return impl_->loot; }
 
+std::string Run::SerializeReward() const {
+  // 主客席位各占一列，缺席或尚未生成的值保留为空字段。
+  constexpr std::size_t kSeatCount = 2;
+  std::string snapshot = "REWARD";
+  for (std::size_t seat = 0; seat < kSeatCount; ++seat) {
+    snapshot += '|';
+    if (seat < impl_->reward_cards.size()) {
+      AppendCardIds(snapshot, impl_->reward_cards[seat]);
+    }
+  }
+  for (std::size_t seat = 0; seat < kSeatCount; ++seat) {
+    snapshot += '|';
+    if (seat < impl_->loot.size()) {
+      snapshot += impl_->loot[seat].relic;
+    }
+  }
+  for (std::size_t seat = 0; seat < kSeatCount; ++seat) {
+    snapshot += '|';
+    if (seat < impl_->players.size()) {
+      AppendCardIds(snapshot, impl_->players[seat].deck);
+    }
+  }
+  for (std::size_t seat = 0; seat < kSeatCount; ++seat) {
+    snapshot += '|';
+    if (seat < impl_->players.size()) {
+      snapshot += std::to_string(impl_->players[seat].hp);
+    }
+  }
+  return snapshot;
+}
+
 void Run::TakeReward(int host_index, int client_index) {
   if (impl_->reward_cards.empty()) {
     return;
@@ -279,6 +320,7 @@ void Run::TakeReward(int host_index, int client_index) {
 
   impl_->arrived_node = impl_->chosen_node;
   impl_->chosen_node = -1;
+  impl_->vote_node = -1;
   impl_->reward_cards.clear();
   impl_->loot.clear();
   if (boss_floor()) {
@@ -317,5 +359,36 @@ const MapNode& Run::CurrentEnemy() const {
 }
 
 NodeType Run::current_node_type() const { return CurrentEnemy().type; }
+
+void Run::SetVote(int index) {
+  if (index == -1 || CanEnterNode(index)) {
+    impl_->vote_node = index;
+  }
+}
+
+int Run::vote_node() const { return impl_->vote_node; }
+
+std::string Run::SerializeMap() const {
+  std::string snapshot = "MAP|" + std::to_string(floor()) + '|' +
+                         std::to_string(seed()) + '|' +
+                         std::to_string(vote_node()) + '|' +
+                         std::to_string(arrived_node());
+  for (const auto& nodes : impl_->map) {
+    snapshot += '|';
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+      if (i != 0) {
+        snapshot += ',';
+      }
+      const auto& node = nodes[i];
+      snapshot += node.type == NodeType::kBoss ? "boss:" : "battle:";
+      snapshot += node.enemy_id;
+    }
+  }
+  for (const auto& player : impl_->players) {
+    snapshot += '|' + player.name + ';' + std::to_string(player.hp) + ';' +
+                std::to_string(player.max_hp);
+  }
+  return snapshot;
+}
 
 }  // namespace core
