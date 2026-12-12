@@ -66,7 +66,7 @@ struct Run::Impl {
   unsigned last_seed = 0;
   int floor = 0;
   int chosen_node = -1;
-  int arrived_node = -1;
+  std::vector<int> visited;
   int vote_node = -1;
   bool cooperative = false;
   bool chapter_finished = false;
@@ -318,7 +318,7 @@ void Run::TakeReward(int host_index, int client_index) {
     }
   }
 
-  impl_->arrived_node = impl_->chosen_node;
+  impl_->visited.push_back(impl_->chosen_node);
   impl_->chosen_node = -1;
   impl_->vote_node = -1;
   impl_->reward_cards.clear();
@@ -332,7 +332,16 @@ void Run::TakeReward(int host_index, int client_index) {
 
 int Run::chosen_node() const { return impl_->chosen_node; }
 
-int Run::arrived_node() const { return impl_->arrived_node; }
+int Run::arrived_node() const {
+  return impl_->visited.empty() ? -1 : impl_->visited.back();
+}
+
+int Run::visited_node(int floor_index) const {
+  if (floor_index < 0 || static_cast<std::size_t>(floor_index) >= impl_->visited.size()) {
+    return -1;
+  }
+  return impl_->visited[static_cast<std::size_t>(floor_index)];
+}
 
 bool Run::CanEnterNode(int index) const {
   if (impl_->chapter_finished || impl_->RewardsPending()) {
@@ -342,7 +351,7 @@ bool Run::CanEnterNode(int index) const {
     return FindMapNode(impl_->map, 0, index) != nullptr;
   }
 
-  return AreMapNodesConnected(impl_->map, impl_->floor - 1, impl_->arrived_node,
+  return AreMapNodesConnected(impl_->map, impl_->floor - 1, arrived_node(),
                               index);
 }
 

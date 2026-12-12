@@ -78,6 +78,7 @@ class Run {
   void ChooseNode(int index);
   int chosen_node() const;
   int arrived_node() const;
+  int visited_node(int floor_index) const;
   bool CanEnterNode(int index) const;
   NodeType current_node_type() const;
 
