@@ -1,6 +1,9 @@
 #include "HandView.h"
 
 #include <algorithm>
+#include <utility>
+
+#include "CardTrial.h"
 #include "content/ContentInternal.h"
 #include "framework/SceneUtil.h"
 #include "framework/SceneUtilInternal.h"
@@ -10,12 +13,6 @@ using namespace cocos2d;
 namespace {
 const Size kFace(144, 195);
 constexpr float kSpacing = 154, kZoom = 1.17f;
-
-Label* Left(Node* parent, const std::string& text, int size, float x, float y, Color3B color) {
-  auto label = uiutil::MakeLabel(parent, text, size, {x, y}, color);
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
-  return label;
-}
 }  // 匿名命名空间
 
 void HandView::Setup(std::function<void(int, int)> play) {
@@ -32,7 +29,7 @@ void HandView::Setup(std::function<void(int, int)> play) {
   }
   next_ = uiutil::MakePanelButton(this, "翻页  1 / 1", {454, 244}, 130, palette::kPanel, [this] {
     page_ = (page_ + 1) % pages_;
-    Show(*trial_, role_, build_);
+    ShowPage();
   });
   auto mouse = EventListenerMouse::create();
   mouse->onMouseMove = [this](EventMouse* event) {
@@ -74,44 +71,22 @@ void HandView::DrawFace(Slot& slot, int id) {
     }
   }
   // 长说明按三行排版，上方留给插画，下方单独保留可用状态。
-  auto effect = Left(face, core::CardEffectText(def), 14, 8, 48, palette::kText);
+  auto effect = uiutil::MakeLeftLabel(face, core::CardEffectText(def), 14, 8, 48, palette::kText);
   effect->setDimensions(128, 62);
   effect->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
-  slot.note = Left(face, "", 12, 9, 14, palette::kMuted);
+  slot.note = uiutil::MakeLeftLabel(face, "", 12, 9, 14, palette::kMuted);
 }
 
 void HandView::Show(const CardTrial& trial, core::CharacterId role, bool build) {
-  ClearHover();
-  if (trial_ != &trial || role_ != role || build_ != build) page_ = 0;
-  trial_ = &trial;
+  if (role_ != role || build_ != build) page_ = 0;
   role_ = role;
   build_ = build;
-  // 构筑模式逐张展示实际手牌；练习模式每种牌占一个卡位，并注明当前持有份数。
+  // 组装每张牌的显示信息。翻页只改变可见范围，不会重新计算效果。
+  cards_.clear();
   const auto catalog = build ? std::vector<int>{} : core::CharacterCardIds(role);
   const auto& ids = build ? trial.hand : catalog;
-  const int total = static_cast<int>(ids.size()), capacity = static_cast<int>(slots_.size());
-  pages_ = std::max(1, (total + capacity - 1) / capacity);
-  page_ = std::min(page_, pages_ - 1);
-  next_->setVisible(pages_ > 1);
-  if (pages_ > 1) {
-    auto label = static_cast<Label*>(next_->getLabel());
-    label->setString("翻页  " + std::to_string(page_ + 1) + " / " + std::to_string(pages_));
-  }
-  const int first = page_ * capacity, shown = std::min(capacity, total - first);
-  for (int i = 0; i < capacity; ++i) {
-    auto& slot = slots_[i];
-    slot.face->setVisible(i < shown);
-    if (i >= shown) continue;
-    const int id = ids[first + i];
-    if (slot.id != id) DrawFace(slot, id);
-    slot.hand_index = build ? first + i : -1;
-    slot.rest.set(480 + (i - (shown - 1) * .5f) * kSpacing, 110);
-    slot.face->stopAllActions();
-    slot.face->setScale(1);
-    slot.face->getParent()->setLocalZOrder(0);
-    slot.face->setPosition(slot.rest);
+  for (int id : ids) {
     const auto reason = trial.Unavailable(id);
-    slot.face->setColor(reason.empty() ? Color3B::WHITE : Color3B(161, 161, 153));
     std::string note = reason.empty() ? "点击打出" : reason;
     if (!build) {
       const auto copies = std::count(trial.hand.begin(), trial.hand.end(), id);
@@ -125,7 +100,47 @@ void HandView::Show(const CardTrial& trial, core::CharacterId role, bool build) 
           ? std::to_string(hit.damage) + " 伤 · 耗 " + std::to_string(hit.block_spent) + " 盾"
           : std::to_string(hit.damage) + " 伤 · 返 " + std::to_string(hit.energy_gained) + " 能量";
     }
-    slot.note->setString(note);
+    cards_.push_back({id, reason.empty(), note});
+  }
+  ShowPage();
+}
+
+void HandView::ShowCoop(const std::vector<int>& hand, int energy, const std::string& locked) {
+  // 联机时只根据房主发来的手牌、能量显示操作提示，绝不在本地试打一张牌。
+  build_ = true;
+  cards_.clear();
+  for (int id : hand) {
+    std::string reason = locked;
+    if (reason.empty() && core::GetCard(id).cost > energy) reason = "能量不足";
+    cards_.push_back({id, reason.empty(), reason.empty() ? "点击打出" : reason});
+  }
+  ShowPage();
+}
+
+void HandView::ShowPage() {
+  ClearHover();
+  const int total = static_cast<int>(cards_.size()), capacity = static_cast<int>(slots_.size());
+  pages_ = std::max(1, (total + capacity - 1) / capacity);
+  page_ = std::min(page_, pages_ - 1);
+  next_->setVisible(pages_ > 1);
+  if (pages_ > 1) {
+    uiutil::SetButtonText(next_, "翻页  " + std::to_string(page_ + 1) + " / " + std::to_string(pages_));
+  }
+  const int first = page_ * capacity, shown = std::min(capacity, total - first);
+  for (int i = 0; i < capacity; ++i) {
+    auto& slot = slots_[i];
+    slot.face->setVisible(i < shown);
+    if (i >= shown) continue;
+    const auto& card = cards_[first + i];
+    if (slot.id != card.id) DrawFace(slot, card.id);
+    slot.hand_index = build_ ? first + i : -1;
+    slot.rest.set(480 + (i - (shown - 1) * .5f) * kSpacing, 110);
+    slot.face->stopAllActions();
+    slot.face->setScale(1);
+    slot.face->getParent()->setLocalZOrder(0);
+    slot.face->setPosition(slot.rest);
+    slot.face->setColor(card.available ? Color3B::WHITE : Color3B(161, 161, 153));
+    slot.note->setString(card.note);
   }
 }
 

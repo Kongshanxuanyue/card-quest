@@ -1,8 +1,11 @@
-#include "framework/GamePalette.h"
 #include "CardBook.h"
 
 #include <algorithm>
+#include <utility>
+
+#include "CardTrial.h"
 #include "content/ContentInternal.h"
+#include "framework/GamePalette.h"
 #include "framework/SceneUtil.h"
 #include "framework/SceneUtilInternal.h"
 
@@ -11,11 +14,6 @@ using core::CharacterId;
 namespace {
 constexpr int kRowsPerPage = 6;
 using namespace palette;
-Label* Text(Node* parent, const std::string& s, int size, float x, float y, Color3B color = kMuted) {
-  auto label = uiutil::MakeLabel(parent, s, size, {x, y}, color);
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
-  return label;
-}
 }  // 匿名命名空间
 
 void CardBook::Setup(TrialSession& session, std::function<void()> close,
@@ -31,15 +29,15 @@ void CardBook::Setup(TrialSession& session, std::function<void()> close,
   uiutil::Surface(this, {2 * segment_width + 8, 48}, role_center, kPanel, 24, true);
   role_mark_ = uiutil::Surface(this, {segment_width, 40}, role_center - half_segment,
                                kSecondary, 20, true);
-  Text(this, "常规牌册", 36, 96, 595, kText);
+  uiutil::MakeLeftLabel(this, "常规牌册", 36, 96, 595, kText);
   warden_ = uiutil::MakeSegmentButton(this, "守钟人", role_center - half_segment, segment_width,
                                       [this] { Browse(CharacterId::kWarrior); });
   herbalist_ = uiutil::MakeSegmentButton(this, "雾药师", role_center + half_segment, segment_width,
                                          [this] { Browse(CharacterId::kPoisoner); });
   uiutil::Surface(this, {228, 448}, {146, 311}, kPanel, 20, true);
 
-  Text(this, "牌名", 17, 48, 509);
-  Text(this, "在手", 17, 207, 509);
+  uiutil::MakeLeftLabel(this, "牌名", 17, 48, 509, kMuted);
+  uiutil::MakeLeftLabel(this, "在手", 17, 207, 509, kMuted);
   highlight_ = uiutil::Surface(this, {206, 46}, {146, 455}, kSecondary, 15);
   for (auto role : {CharacterId::kWarrior, CharacterId::kPoisoner}) {
     const auto ids = core::CharacterCardIds(role);
@@ -54,28 +52,27 @@ void CardBook::Setup(TrialSession& session, std::function<void()> close,
           },
           19);
       rows_.push_back({role, id, static_cast<int>(i / kRowsPerPage), y, item,
-                       Text(this, "", 19, 217, y, kCyan), nullptr});
+                       uiutil::MakeLeftLabel(this, "", 19, 217, y, kCyan), nullptr});
     }
   }
   // 左栏底边在 87。翻页区固定在六行牌名下方，换到不足六行的一页时也留在原位。
   next_ = uiutil::MakePanelButton(this, "翻页  1 / 1", {146, 123}, 170, kSecondary,
                                   [this] { Browse(browsing_, page_ + 1); });
-  next_->getLabel()->setPositionY(next_->getContentSize().height / 2 + 3);
   instruction_ = uiutil::MakeLabel(this, "", 16, {409, 112}, kCyan);
   uiutil::Surface(this, {370, 420}, {744, 310}, kPanel, 20, true);
-  Text(this, "演练规则", 25, 579, 477, kText);
-  Text(this, "击破铜钟获胜，生命归零落败。", 17, 579, 434, kText);
-  Text(this, "开局每种牌各一张，出牌消耗卡面费用。", 16, 579, 400);
-  Text(this, "结束回合时，剩余手牌进入弃牌堆。", 16, 579, 366);
-  Text(this, "铜钟先按毒层掉耐久，再减少一层毒。", 16, 579, 332);
-  Text(this, "铜钟若存活，回击 6 点，护盾先抵伤。", 16, 579, 298);
-  Text(this, "余盾随后清空。「压梁式」可留盾一次。", 16, 579, 264);
-  Text(this, "新回合恢复 3 能量，抽 5 张牌。", 16, 579, 230);
-  Text(this, "抽牌堆空时，洗混弃牌堆继续抽。", 16, 579, 196);
-  Text(this, "力量增加每击伤害，持续到演练结束。", 16, 579, 162);
-  Text(this, "易伤使每击增伤一半，铜钟行动后减一层。", 16, 579, 128);
+  uiutil::MakeLeftLabel(this, "演练规则", 25, 579, 477, kText);
+  uiutil::MakeLeftLabel(this, "击破铜钟获胜，生命归零落败。", 17, 579, 434, kText);
+  uiutil::MakeLeftLabel(this, "开局每种牌各一张，出牌消耗卡面费用。", 16, 579, 400, kMuted);
+  uiutil::MakeLeftLabel(this, "结束回合时，剩余手牌进入弃牌堆。", 16, 579, 366, kMuted);
+  uiutil::MakeLeftLabel(this, "铜钟先按毒层掉耐久，再减少一层毒。", 16, 579, 332, kMuted);
+  uiutil::MakeLeftLabel(this, "铜钟若存活，回击 6 点，护盾先抵伤。", 16, 579, 298, kMuted);
+  uiutil::MakeLeftLabel(this, "余盾随后清空。「压梁式」可留盾一次。", 16, 579, 264, kMuted);
+  uiutil::MakeLeftLabel(this, "新回合恢复 3 能量，抽 5 张牌。", 16, 579, 230, kMuted);
+  uiutil::MakeLeftLabel(this, "抽牌堆空时，洗混弃牌堆继续抽。", 16, 579, 196, kMuted);
+  uiutil::MakeLeftLabel(this, "力量增加每击伤害，持续到演练结束。", 16, 579, 162, kMuted);
+  uiutil::MakeLeftLabel(this, "易伤使每击增伤一半，铜钟行动后减一层。", 16, 579, 128, kMuted);
   uiutil::MakePanel(this, {960, 65}, {480, 32.5f}, kInk);
-  status_ = Text(this, "", 16, 38, 32, kText);
+  status_ = uiutil::MakeLeftLabel(this, "", 16, 38, 32, kText);
 }
 
 void CardBook::Open() {
@@ -97,7 +94,7 @@ void CardBook::Browse(CharacterId role, int page) {
   const int pages = std::max(1, (count + kRowsPerPage - 1) / kRowsPerPage);
   page_ = page % pages;
   next_->setVisible(pages > 1);
-  if (pages > 1) static_cast<Label*>(next_->getLabel())->setString(
+  if (pages > 1) uiutil::SetButtonText(next_,
       "翻页  " + std::to_string(page_ + 1) + " / " + std::to_string(pages));
   const auto first = std::find_if(rows_.begin(), rows_.end(), [this](const Row& r) {
     return r.role == browsing_ && r.page == page_;

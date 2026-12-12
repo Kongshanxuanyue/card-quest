@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <set>
+
 #include "../CardTrial.h"
+#include "../CoopTrial.h"
 #include "content/Battle.h"
 #include "content/ContentInternal.h"
+#include "world/Run.h"
 
 namespace {
 int failures = 0;
@@ -131,6 +134,57 @@ void TestTeamBattle() {
   Check(battle.EndTurn(0, &error) && battle.PlayCard(0, 0, &error) && battle.win(), "team battle win");
 }
 
+// 双方都能对同一座铜钟出牌；先结束的人不能重复行动，也不能替另一人推进回合。
+void TestCoopTrial() {
+  const auto warden = core::CharacterId::kWarrior;
+  const auto herb = core::CharacterId::kPoisoner;
+  CoopTrial trial;
+  CoopFrame frame;
+  // 按大厅实际调用顺序初始化 B 的 Run，验证席位不足时不会偷偷补默认角色。
+  auto& run = core::Run::Get();
+  run.NewCoopGame(warden, 73);
+  Check(!trial.Start(run), "two seats required");
+  run.SetCharacter(1, herb);
+  Check(trial.Start(run), "start from lobby seats");
+  const auto initial = trial.Snapshot();
+  Check(frame.Read(initial) && frame.seats[0].name == core::CharacterName(warden) &&
+        frame.seats[1].name == core::CharacterName(herb), "lobby roles survive the snapshot");
+  Check(!frame.Read("P|incomplete") && frame.hp == 42, "reject partial state atomically");
+  Check(!trial.Play(2, 0) && !trial.Play(1, -1) && !trial.Play(0, 5) &&
+        trial.Snapshot() == initial, "reject invalid seat or hand index");
+  Check(trial.End(0) && !trial.End(0) && !trial.Play(0, 0), "no action after ending");
+  Check(frame.Read(trial.Snapshot()) && frame.seats[0].ended && !frame.seats[1].ended &&
+        frame.seats[0].hp == 50, "wait before retaliation");
+  Check(trial.End(1) && frame.Read(trial.Snapshot()) && frame.seats[0].hp == 42 &&
+        frame.seats[1].hp == 42 && !frame.seats[0].ended, "one attack after both end");
+
+  // 寻找起手有滴毒的种子，避免依赖特定标准库实现的洗牌顺序。
+  bool tested_poison = false;
+  for (unsigned seed = 1; seed <= 50 && !tested_poison; ++seed) {
+    run.NewCoopGame(herb, seed);
+    run.SetCharacter(1, herb);
+    if (!trial.Start(run)) break;
+    if (!frame.Read(trial.Snapshot())) break;
+    const auto& hand = frame.seats[1].hand;
+    const auto poison = std::find(hand.begin(), hand.end(), 9);
+    if (poison == hand.end()) continue;
+    tested_poison = trial.Play(1, static_cast<int>(poison - hand.begin())) &&
+                    trial.End(1) && trial.End(0) && frame.Read(trial.Snapshot()) &&
+                    frame.hp == 39 && frame.status == "中毒 2 层";
+  }
+  Check(tested_poison, "shared poison ticks once per round");
+  run.NewCoopGame(warden, 81);
+  run.SetCharacter(1, herb);
+  Check(trial.Start(run), "restart with new seats");
+  for (int turn = 0; turn < 12; ++turn) {
+    trial.End(0);
+    trial.End(1);
+  }
+  Check(frame.Read(trial.Snapshot()) && frame.over && !frame.won &&
+        !trial.End(0) && !trial.Play(1, 0), "both players down and result locked");
+  run.Reset();
+}
+
 // 固定首战结束时的生命和种子，分别走拿三种牌和跳过四条路径，对照第二战的整副牌与实际起手。
 void TestSecondEncounter() {
   auto player = RelicDemoPlayer();
@@ -180,6 +234,7 @@ int main() {
   TestSecondEncounter();
   TestSignatureCards();
   TestTeamBattle();
-  if (!failures) std::puts("PASS signature cards, rewards, second encounters and team combat");
+  TestCoopTrial();
+  if (!failures) std::puts("PASS signature cards, rewards, team combat and two-player snapshots");
   return failures ? 1 : 0;
 }

@@ -2,8 +2,11 @@
 
 #include <functional>
 #include <vector>
-#include "CardTrial.h"
+
 #include "cocos2d.h"
+#include "content/Types.h"
+
+struct TrialSession;
 
 class CardBook final : public cocos2d::Layer {
  public:

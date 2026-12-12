@@ -1,6 +1,4 @@
 #include "SceneUtil.h"
-#include "SceneUtilInternal.h"
-#include "GamePalette.h"
 
 #include <algorithm>
 #include "ui/UIScale9Sprite.h"
@@ -8,6 +6,8 @@
 #include <windows.h>
 #endif
 
+#include "GamePalette.h"
+#include "SceneUtilInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
 
@@ -34,36 +34,49 @@ Node* Skin(const char* path, Size size, float radius) {
   return sprite;
 }
 
+constexpr int kPressAction = 25;
+
 // 点击范围由菜单管理，按下轻压、松开回弹；取消点击时也能回到初始大小。
 class PressItem final : public MenuItemLabel {
  public:
+  CREATE_FUNC(PressItem);
+
   static PressItem* Make(Label* label, const std::function<void()>& click) {
-    auto item = new PressItem;
+    auto item = PressItem::create();
     item->initWithLabel(label, [click](Ref*) { if (click) click(); });
-    item->autorelease();
     return item;
   }
   void selected() override {
     if (!isEnabled()) return;
     MenuItem::selected();
     if (auto light = getChildByName("light")) light->setVisible(true);
-    stopActionByTag(25);
+    stopActionByTag(kPressAction);
     if (MotionEnabled()) {
       auto press = EaseSineOut::create(ScaleTo::create(.09f, .96f));
-      press->setTag(25);
+      press->setTag(kPressAction);
       runAction(press);
     }
   }
   void unselected() override {
     MenuItem::unselected();
     if (auto light = getChildByName("light")) light->setVisible(false);
-    stopActionByTag(25);
+    stopActionByTag(kPressAction);
     if (!MotionEnabled()) { setScale(1); return; }
     auto release = EaseBackOut::create(ScaleTo::create(.22f, 1));
-    release->setTag(25);
+    release->setTag(kPressAction);
     runAction(release);
   }
   void activate() override { MenuItem::activate(); }
+
+  void onExit() override {
+    // 切换页面会暂停旧场景的动画。先收起光斑、结束按压，避免返回时重放回弹。
+    if (auto glint = getChildByName("glint")) glint->setVisible(false);
+    if (getActionByTag(kPressAction)) {
+      stopActionByTag(kPressAction);
+      setScale(1);
+    }
+    MenuItemLabel::onExit();
+  }
 };
 
 void PressLight(MenuItemLabel* item, float radius) {
@@ -83,7 +96,7 @@ void PointerLight(MenuItemLabel* item) {
   light->setScaleX(width / 64);
   light->setScaleY(34.f / 64);
   light->setVisible(false);
-  item->addChild(light, 1);
+  item->addChild(light, 1, "glint");
   auto mouse = EventListenerMouse::create();
   mouse->onMouseMove = [item, light, size, width](EventMouse* e) {
     const auto p = item->convertToNodeSpace({e->getCursorX(), e->getCursorY()});
@@ -94,6 +107,22 @@ void PointerLight(MenuItemLabel* item) {
                                    clampf(p.y, 19.f, size.height-19.f));
   };
   item->getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, item);
+}
+
+void StylePanelButton(MenuItemLabel* item, float width, Color4B color) {
+  // 彩色底板和点击区域共用尺寸与中心点，保证按钮边缘看得见的地方也能点。
+  const Size size(width, 48);
+  const bool primary = color == palette::kPrimary;
+  auto label = static_cast<Label*>(item->getLabel());
+  item->setContentSize(size);
+  Surface(item, size, size / 2, color, 24, !primary)->setName("panel");
+  label->setLocalZOrder(3);
+  label->setTextColor(primary ? Color4B(palette::kInk) : Color4B(palette::kText));
+  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
+  // 思源黑体在行框内偏低，仅上移字形，保留整个胶囊的点击范围。
+  label->setPosition(width / 2, size.height / 2 + 3);
+  PressLight(item, 24);
+  PointerLight(item);
 }
 
 // Menu 负责监听触摸事件。
@@ -197,6 +226,13 @@ Label* MakeLabel(Node* parent, const std::string& text, int size,
   return label;
 }
 
+Label* MakeLeftLabel(Node* parent, const std::string& text, int size, float x, float y,
+                     const Color3B& color) {
+  auto label = MakeLabel(parent, text, size, {x, y}, color);
+  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
+  return label;
+}
+
 Label* MakeTitle(Node* parent, const std::string& text, int size, Vec2 position, Color3B color) {
   auto label = GameLabel(text, size, true);
   label->setTextColor(Color4B(color));
@@ -220,6 +256,12 @@ MenuItemLabel* MakeButton(Node* parent, const std::string& text, const Vec2& pos
   auto item = AddItem(parent, label, position, on_click);
   // 文字四周各留出水平 16、垂直 9 的点击余量，短按钮也容易点中。
   const auto bounds = label->getContentSize();
+  // 大厅等独立场景使用玻璃胶囊，宽度随字号和文字增长。列表行内保留轻量文字按钮。
+  if (dynamic_cast<Scene*>(parent)) {
+    const float width = std::max(size >= 20 ? 196.f : 140.f, bounds.width + 36);
+    StylePanelButton(item, width, size >= 22 ? palette::kPrimary : palette::kSecondary);
+    return item;
+  }
   item->setContentSize({bounds.width + 32, std::max(44.f, bounds.height + 12)});
   label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
   label->setPosition(item->getContentSize() / 2);
@@ -278,20 +320,14 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
 
 MenuItemLabel* MakePanelButton(Node* parent, const std::string& text, Vec2 center, float width,
                               Color4B color, const std::function<void()>& action) {
-  // 彩色底板和点击区域共用尺寸与中心点，保证按钮边缘看得见的地方也能点。
-  const Size size(width, 48);
-  const bool primary = color == palette::kPrimary;
-  auto label = GameLabel(text, 18, false);
-  auto item = AddItem(parent, label, center, action);
-  item->setContentSize(size);
-  Surface(item, size, size / 2, color, 24, !primary)->setName("panel");
-  label->setLocalZOrder(3);
-  label->setTextColor(primary ? Color4B(palette::kInk) : Color4B(palette::kText));
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
-  label->setPosition(size / 2);
-  PressLight(item, 24);
-  PointerLight(item);
+  auto item = AddItem(parent, GameLabel(text, 18, false), center, action);
+  StylePanelButton(item, width, color);
   return item;
+}
+
+void SetButtonText(MenuItemLabel* button, const std::string& text) {
+  // MenuItemLabel::setString 会按文本重算点击区。只更新内层 Label，保持按钮大小和中心。
+  static_cast<Label*>(button->getLabel())->setString(text);
 }
 
 // 在同一个玻璃底板上换色，保留按钮的按压、光斑和文字绘制顺序。

@@ -33,7 +33,4 @@ std::string RewardDirectionText(int card_id);
 std::vector<int> CharacterCardIds(CharacterId id);
 std::string CardEffectText(const CardDef& card);
 
-// 卡面文字：名称、费用和描述。描述文本由 D 自己维护，不放进 CardDef。
-std::string CardText(int id);
-
 }  // core 命名空间

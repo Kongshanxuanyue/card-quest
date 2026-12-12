@@ -1,9 +1,10 @@
 #pragma once
 
-#include <random>
 #include <array>
+#include <random>
 #include <string>
 #include <vector>
+
 #include "content/Content.h"
 
 // 演练和正式战斗可以读取同一份角色、牌组和遗物配置。
@@ -16,17 +17,17 @@ struct CardAmounts {
   int energy_gained = 0, draw = 0;
 };
 
-// 本地试玩用这套状态演练出牌。正式战斗和联机回合由 Battle 管理。
+// 仅用于单人试玩和房主端的双人演练，正式章节的战斗仍交给 A 的 Battle。
 struct CardTrial {
   void Reset(core::CharacterId role);
   void BeginEncounter(const core::PlayerSetup& player, bool final_bell, unsigned seed);
-  int Incoming() const { return AttackAt(turn - 1); }
-  int NextIncoming() const { return AttackAt(turn); }
+  int Incoming() const;
+  int NextIncoming() const;
   int ProjectedLoss() const;
   CardAmounts Preview(const core::CardDef& card) const;
   bool Play(int id, int slot = -1);
   void EndTurn();
-  bool Finished() const { return player_hp == 0 || target_hp == 0; }
+  bool Finished() const;
   std::string Unavailable(int id) const;
 
   static constexpr int kPlayerHp = 24;

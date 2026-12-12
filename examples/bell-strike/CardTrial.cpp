@@ -1,6 +1,7 @@
 #include "CardTrial.h"
 
 #include <algorithm>
+
 #include "content/ContentInternal.h"
 
 constexpr int CardTrial::kPlayerHp;
@@ -47,6 +48,11 @@ int CardTrial::AttackAt(int index) const {
   // 自由练习用固定的六点回击；构筑试炼依次读取敌人行动。
   return bell_ ? bell_->pattern[index % bell_->pattern.size()].value : 6;
 }
+
+// 界面从第 1 回合开始计数，敌人的行动表从下标 0 开始。
+int CardTrial::Incoming() const { return AttackAt(turn - 1); }
+int CardTrial::NextIncoming() const { return AttackAt(turn); }
+bool CardTrial::Finished() const { return player_hp == 0 || target_hp == 0; }
 
 // 这两座铜钟供 D 模块的构筑试炼使用，正式敌人的行动由战斗模块处理。
 void CardTrial::BeginEncounter(const core::PlayerSetup& player, bool final_bell, unsigned seed) {

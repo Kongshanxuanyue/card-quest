@@ -314,9 +314,4 @@ std::string CardEffectText(const CardDef& card) {
   return text;
 }
 
-std::string CardText(int id) {
-  const auto& card = GetCard(id);
-  return card.name + " · " + std::to_string(card.cost) + " 费\n" + CardEffectText(card);
-}
-
 }  // core 命名空间

@@ -1,14 +1,17 @@
-#include "framework/GamePalette.h"
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "CardBook.h"
+#include "CardTrial.h"
+#include "CoopScene.h"
 #include "HandView.h"
 #include "content/ContentInternal.h"
 #include "framework/MainMenu.h"
 #include "framework/RewardScene.h"
+#include "framework/GamePalette.h"
 #include "framework/SceneUtil.h"
 #include "framework/SceneUtilInternal.h"
 #include "world/Run.h"
@@ -19,22 +22,9 @@
 namespace {
 using namespace cocos2d;
 using core::CharacterId;
+using uiutil::SetButtonText;
 using namespace palette;
 const Vec2 kWorldCenter(480, 426);
-
-Label* Left(Node* node, const std::string& value, int size, float x, float y,
-            const Color3B& color) {
-  auto label = uiutil::MakeLabel(node, value, size, {x, y}, color);
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
-  return label;
-}
-
-void SetButtonText(MenuItemLabel* button, const std::string& text) {
-  auto label = static_cast<Label*>(button->getLabel());
-  label->setString(text);
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
-  label->setPosition(button->getContentSize() / 2);
-}
 
 // 这个场景接收点击、切换页面和刷新画面。一次出牌或结束回合的数值变化交给 CardTrial 计算。
 class PracticeScene final : public Scene {
@@ -68,7 +58,7 @@ class PracticeScene final : public Scene {
       if (round_) core::Run::Get().Reset();
       Director::getInstance()->popScene();
     });
-    heading_ = Left(field_, "钟楼练习场", 30, 96, 595, kText);
+    heading_ = uiutil::MakeLeftLabel(field_, "钟楼练习场", 30, 96, 595, kText);
 
     more_ = uiutil::MakePanelButton(field_, "", {902, 595}, 60, kSecondary, [this] { OpenTools(); });
     auto dots = DrawNode::create();
@@ -86,29 +76,29 @@ class PracticeScene final : public Scene {
 
     // 中部左侧显示玩家，右侧显示铜钟耐久和行动意图。先建好控件，每次出牌只刷新数值。
     uiutil::Frost(field_, {310, 163}, {179, 466}, 23, kWorldCenter, 979.2f);
-    turn_ = Left(field_, "", 25, 42, 518, kText);
-    player_ = Left(field_, "", 21, 42, 475, kText);
-    power_ = Left(field_, "", 17, 42, 434, kMuted);
-    goal_ = Left(field_, "目标：击破铜钟", 15, 42, 403, kCyan);
+    turn_ = uiutil::MakeLeftLabel(field_, "", 25, 42, 518, kText);
+    player_ = uiutil::MakeLeftLabel(field_, "", 21, 42, 475, kText);
+    power_ = uiutil::MakeLeftLabel(field_, "", 17, 42, 434, kMuted);
+    goal_ = uiutil::MakeLeftLabel(field_, "目标：击破铜钟", 15, 42, 403, kCyan);
     relic_strip_ = Node::create();
     field_->addChild(relic_strip_);
     uiutil::Frost(relic_strip_, {564, 44}, {630, 533}, 22, kWorldCenter, 979.2f);
-    equipment_ = Left(relic_strip_, "", 17, 360, 533, kCyan);
+    equipment_ = uiutil::MakeLeftLabel(relic_strip_, "", 17, 360, 533, kCyan);
     uiutil::MakeButton(relic_strip_, "查看记录", {854, 533}, [this] {
       const auto& trial = Current();
       Director::getInstance()->pushScene(uiutil::CreateRelicScene(trial.relics, trial.history));
     }, 17);
     uiutil::Frost(field_, {330, 74}, {748, 367}, 18, kWorldCenter, 979.2f);
-    target_ = Left(field_, "", 20, 604, 383, kText);
+    target_ = uiutil::MakeLeftLabel(field_, "", 20, 604, 383, kText);
     uiutil::MakePanel(field_, {286, 4}, {747, 364}, kLine);
     health_bar_ = uiutil::MakePanel(field_, {286, 4}, {747, 364}, Color4B(kOrange));
-    intent_ = Left(field_, "", 15, 604, 346, kText);
+    intent_ = uiutil::MakeLeftLabel(field_, "", 15, 604, 346, kText);
     impact_ = uiutil::MakeLabel(field_, "", 32, {695, 451}, kText);
     impact_->enableOutline(kInk, 2);
 
     // 下半区像一张从底部升起的操作面板，手牌与结束回合都落在这一层。
     uiutil::Surface(field_, {972, 372}, {480, 140}, kInk, 30, true);
-    feedback_ = Left(field_, "", 17, 26, 294, kText);
+    feedback_ = uiutil::MakeLeftLabel(field_, "", 17, 26, 294, kText);
     feedback_->setDimensions(704, 52);
     feedback_->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
     // 同一个按钮随战斗状态变换用途。战斗中结束回合，战斗结束后转入领奖或结算。
@@ -126,8 +116,8 @@ class PracticeScene final : public Scene {
         Float("生命 −" + std::to_string(old_hp - trial.player_hp), {450, 444});
     });
     uiutil::MakePanel(field_, {894, 1}, {480, 264}, kLine);
-    hand_info_ = Left(field_, "", 18, 26, 251, kCyan);
-    piles_ = Left(field_, "", 15, 595, 251, kMuted);
+    hand_info_ = uiutil::MakeLeftLabel(field_, "", 18, 26, 251, kCyan);
+    piles_ = uiutil::MakeLeftLabel(field_, "", 15, 595, 251, kMuted);
     hand_ = HandView::create();
     field_->addChild(hand_);
     hand_->Setup([this](int id, int slot) { Play(session_.active, id, slot); });
@@ -414,6 +404,10 @@ class PracticeApp final : public Application {
     director->setOpenGLView(view);
     view->setDesignResolutionSize(960, 640, ResolutionPolicy::SHOW_ALL);
     // 自由练习保留场景，下次进入可继续上次进度。单人试炼每次选人都创建新场景，从角色的起始牌组开始。
+    std::function<void()> open_lobby;
+#ifdef CARDQUEST_HAS_LOBBY
+    open_lobby = OpenCoopLobby;
+#endif
     auto scene = CreateMainMenu(
         [practice = RefPtr<Scene>()]() mutable {
           if (!practice) practice = PracticeScene::create();
@@ -433,7 +427,7 @@ class PracticeApp final : public Application {
             demo->StartRelicDemo();
             Director::getInstance()->pushScene(demo);
           }
-        });
+        }, open_lobby);
     if (!scene) return false;
     director->runWithScene(scene);
     return true;

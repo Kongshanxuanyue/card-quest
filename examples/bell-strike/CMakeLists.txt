@@ -42,16 +42,22 @@ add_executable(BellStrikePractice
     HandView.cpp
     "${run_dir}/Run.cpp"
     "${enemy_catalog}"
-    "${battle_dir}/Battle.cpp"
-    "${battle_dir}/BattleDeck.cpp"
-    "${net_dir}/NetSession.cpp"
-    "${net_dir}/NetCommon.cpp"
-    "${net_dir}/NetClient.cpp"
-    "${net_dir}/NetHost.cpp"
     "${cardquest_root}/Classes/framework/MainMenu.cpp"
     "${cardquest_root}/Classes/framework/RewardScene.cpp"
     "${cardquest_root}/Classes/content/Content.cpp"
     "${cardquest_root}/Classes/framework/SceneUtil.cpp")
+# 大厅与战斗消息来自同一版 C 分支。只编译已有的完整入口，旧分支仍可运行单人试玩。
+if(EXISTS "${net_dir}/LobbyScene.cpp" AND EXISTS "${net_dir}/BattleNet.cpp")
+    target_sources(BellStrikePractice PRIVATE
+        CoopScene.cpp CoopTrial.cpp
+        "${net_dir}/LobbyScene.cpp" "${net_dir}/BattleNet.cpp"
+        "${net_dir}/NetSession.cpp" "${net_dir}/NetCommon.cpp"
+        "${net_dir}/NetClient.cpp" "${net_dir}/NetHost.cpp")
+    target_compile_definitions(BellStrikePractice PRIVATE CARDQUEST_HAS_LOBBY)
+    if(WIN32)
+        target_link_libraries(BellStrikePractice PRIVATE ws2_32)
+    endif()
+endif()
 target_include_directories(BellStrikePractice PRIVATE "${run_dir}" "${run_dir}/.." "${net_dir}/.." "${cardquest_root}/Classes")
 target_link_libraries(BellStrikePractice PRIVATE cocos2d)
 use_cocos2dx_compile_define(BellStrikePractice)
@@ -71,9 +77,9 @@ add_dependencies(BellStrikePractice BellStrikeAssets)
 
 # 显式构建这个目标即可验证卡表和试玩结算；测试与试玩共用同一份资源和运行库。
 add_executable(HerbalistRewardsCheck EXCLUDE_FROM_ALL tests/HerbalistRewards.cpp
-    CardTrial.cpp "${cardquest_root}/Classes/content/Content.cpp"
-    "${battle_dir}/Battle.cpp" "${battle_dir}/BattleDeck.cpp" "${enemy_catalog}")
-target_include_directories(HerbalistRewardsCheck PRIVATE "${run_dir}" "${cardquest_root}/Classes")
+    CardTrial.cpp CoopTrial.cpp "${cardquest_root}/Classes/content/Content.cpp"
+    "${battle_dir}/Battle.cpp" "${battle_dir}/BattleDeck.cpp" "${run_dir}/Run.cpp" "${enemy_catalog}")
+target_include_directories(HerbalistRewardsCheck PRIVATE "${run_dir}" "${run_dir}/.." "${cardquest_root}/Classes")
 target_link_libraries(HerbalistRewardsCheck PRIVATE cocos2d)
 use_cocos2dx_compile_define(HerbalistRewardsCheck)
 if(MSVC)
