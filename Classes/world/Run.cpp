@@ -59,8 +59,19 @@ struct Run::Impl {
   int chosen_node = -1;
   int arrived_node = -1;
   bool cooperative = false;
+  bool chapter_finished = false;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
+  std::vector<std::vector<int>> reward_cards;
+  std::vector<LootDrop> loot;
+
+  bool CanRollRewards() const {
+    return chosen_node >= 0 && players.size() == (cooperative ? 2u : 1u);
+  }
+
+  bool RewardsPending() const {
+    return !reward_cards.empty() || !loot.empty();
+  }
 
   void Start(CharacterId host, unsigned requested_seed, bool coop) {
     Impl next;
@@ -114,7 +125,8 @@ void Run::NewCoopGame(CharacterId host, unsigned seed) {
 void Run::SetCharacter(int player_index, CharacterId id) {
   auto& players = impl_->players;
   const int seat_count = impl_->cooperative ? 2 : 1;
-  if (players.empty() || player_index < 0 || player_index >= seat_count) {
+  if (players.empty() || player_index < 0 || player_index >= seat_count ||
+      impl_->RewardsPending() || impl_->chapter_finished) {
     return;
   }
 
@@ -171,11 +183,119 @@ std::vector<PlayerSetup> Run::MakeSetups() const {
   return setups;
 }
 
+std::vector<std::vector<int>> Run::RollReward() {
+  if (!impl_->CanRollRewards() || !impl_->reward_cards.empty()) {
+    return impl_->reward_cards;
+  }
+
+  std::seed_seq seeds{impl_->seed, static_cast<unsigned>(impl_->floor), 0u};
+  std::mt19937 random(seeds);
+  std::vector<std::vector<int>> rewards;
+  rewards.reserve(impl_->players.size());
+  for (const auto& player : impl_->players) {
+    auto cards = RewardCardIds(player.id);
+    std::sort(cards.begin(), cards.end());
+    cards.erase(std::unique(cards.begin(), cards.end()), cards.end());
+    std::shuffle(cards.begin(), cards.end(), random);
+    if (cards.size() > 3) {
+      cards.resize(3);
+    }
+    rewards.push_back(std::move(cards));
+  }
+  impl_->reward_cards = std::move(rewards);
+  return impl_->reward_cards;
+}
+
+std::vector<std::vector<int>> Run::EnsureReward() { return RollReward(); }
+
+std::vector<LootDrop> Run::RollLoot() {
+  if (!impl_->CanRollRewards() || !impl_->loot.empty()) {
+    return impl_->loot;
+  }
+
+  std::seed_seq seeds{impl_->seed, static_cast<unsigned>(impl_->floor), 1u};
+  std::mt19937 random(seeds);
+  std::vector<LootDrop> drops;
+  drops.reserve(impl_->players.size());
+  for (auto& player : impl_->players) {
+    std::vector<const RelicDef*> candidates;
+    for (const auto& relic : Relics()) {
+      if (!relic.id.empty() &&
+          (relic.owner == kRelicUniversal ||
+           relic.owner == static_cast<int>(player.id))) {
+        candidates.push_back(&relic);
+      }
+    }
+
+    std::string id;
+    if (!candidates.empty()) {
+      std::uniform_int_distribution<std::size_t> pick(0, candidates.size() - 1);
+      id = candidates[pick(random)]->id;
+      player.relics.reserve(player.relics.size() + 1);
+    }
+    drops.push_back({std::move(id)});
+  }
+  // 先准备界面用的副本，确保所有遗物就绪后再发给玩家。
+  auto loot = drops;
+  for (std::size_t i = 0; i < drops.size(); ++i) {
+    if (!drops[i].relic.empty()) {
+      impl_->players[i].relics.push_back(std::move(drops[i].relic));
+    }
+  }
+  impl_->loot = std::move(loot);
+  return impl_->loot;
+}
+
+const std::vector<LootDrop>& Run::last_loot() const { return impl_->loot; }
+
+void Run::TakeReward(int host_index, int client_index) {
+  if (impl_->reward_cards.empty()) {
+    return;
+  }
+
+  const int choices[] = {host_index, client_index};
+  for (std::size_t i = 0; i < impl_->reward_cards.size(); ++i) {
+    if (choices[i] < -1 ||
+        (choices[i] >= 0 &&
+         static_cast<std::size_t>(choices[i]) >= impl_->reward_cards[i].size())) {
+      return;
+    }
+  }
+
+  // 先为双方选中的牌预留空间，再统一写入奖励并推进。
+  for (std::size_t i = 0; i < impl_->reward_cards.size(); ++i) {
+    if (choices[i] >= 0) {
+      auto& deck = impl_->players[i].deck;
+      deck.reserve(deck.size() + 1);
+    }
+  }
+  RollLoot();
+  for (std::size_t i = 0; i < impl_->reward_cards.size(); ++i) {
+    if (choices[i] >= 0) {
+      const auto index = static_cast<std::size_t>(choices[i]);
+      impl_->players[i].deck.push_back(impl_->reward_cards[i][index]);
+    }
+  }
+
+  impl_->arrived_node = impl_->chosen_node;
+  impl_->chosen_node = -1;
+  impl_->reward_cards.clear();
+  impl_->loot.clear();
+  if (boss_floor()) {
+    impl_->chapter_finished = true;
+  } else {
+    ++impl_->floor;
+  }
+}
+
 int Run::chosen_node() const { return impl_->chosen_node; }
 
 int Run::arrived_node() const { return impl_->arrived_node; }
 
 bool Run::CanEnterNode(int index) const {
+  if (impl_->chapter_finished || impl_->RewardsPending()) {
+    return false;
+  }
   if (impl_->floor == 0) {
     return FindMapNode(impl_->map, 0, index) != nullptr;
   }
