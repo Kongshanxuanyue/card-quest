@@ -317,15 +317,20 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   if (card.cost > player->energy()) {
     return Reject(error, "能量不足。");
   }
-  if (card.poison != 0 || card.draw != 0 || card.strength != 0 ||
+  if (card.poison != 0 || card.strength != 0 ||
       card.vulnerable != 0 || card.energy != 0 || card.consume_poison || card.retain_block) {
     return Reject(error, "这张牌的效果还未实现。");
   }
-  if (card.damage < 0 || card.block < 0 ||
-      (card.damage == 0 && card.block == 0) || (card.damage > 0 && card.hits <= 0)) {
-    return Reject(error, "卡牌的攻击或防御数据无效。");
+  if (card.damage < 0 || card.block < 0 || card.draw < 0 ||
+      (card.damage == 0 && card.block == 0 && card.draw == 0) ||
+      (card.damage > 0 && card.hits <= 0)) {
+    return Reject(error, "卡牌的攻击、防御或抽牌数据无效。");
   }
 
+  // 抽牌会追加到手牌末尾，原来的下标仍有效。结算完才弃掉打出的牌。
+  if (card.draw > 0) {
+    player->DrawToHand(static_cast<std::size_t>(card.draw));
+  }
   player->DiscardCard(index);
   player->SpendEnergy(card.cost);
   if (card.damage > 0) {
