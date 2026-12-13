@@ -1,6 +1,7 @@
 #include "LobbyScene.h"
 
 #include <cstdlib>
+#include <utility>
 
 #include "content/Content.h"
 #include "framework/SceneUtil.h"
@@ -9,7 +10,22 @@
 
 USING_NS_CC;
 
+namespace {
+
+LobbyScene::SceneFactory g_main_menu;
+LobbyScene::SceneFactory g_map_host;
+LobbyScene::SceneFactory g_map_client;
+
+}  // namespace
+
 Scene* LobbyScene::createScene() { return LobbyScene::create(); }
+
+void LobbyScene::SetNavigation(SceneFactory main_menu, SceneFactory map_host,
+                               SceneFactory map_client) {
+  g_main_menu = std::move(main_menu);
+  g_map_host = std::move(map_host);
+  g_map_client = std::move(map_client);
+}
 
 bool LobbyScene::init() {
   if (!Scene::init()) return false;
@@ -55,7 +71,7 @@ bool LobbyScene::init() {
 
   uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 180), [this]() {
     net::NetSession::Get().Close();
-    ShowPlaceholder("主菜单尚未接入");
+    Navigate(g_main_menu, "主菜单尚未接入");
   }, 19);
 
   EventListenerKeyboard* listener = EventListenerKeyboard::create();
@@ -158,7 +174,7 @@ void LobbyScene::OnStartBattle() {
   core::Run& run = core::Run::Get();
   run.NewCoopGame(host_character_);
   run.SetCharacter(1, client_character_);
-  ShowPlaceholder("房主已开始，等待地图场景接入");
+  Navigate(g_map_host, "房主已开始，等待地图场景接入");
 }
 
 void LobbyScene::update(float delta) {
@@ -182,10 +198,20 @@ void LobbyScene::update(float delta) {
                                  "，等待准备");
       }
     } else if (line == "START") {
-      ShowPlaceholder("主机已开始，等待地图场景接入");
+      Navigate(g_map_client, "主机已开始，等待地图场景接入");
       return;
     }
   }
+}
+
+void LobbyScene::Navigate(const SceneFactory& factory, const std::string& fallback) {
+  if (factory) {
+    if (auto scene = factory()) {
+      Director::getInstance()->replaceScene(scene);
+      return;
+    }
+  }
+  ShowPlaceholder(fallback);
 }
 
 void LobbyScene::ShowPlaceholder(const std::string& message) {

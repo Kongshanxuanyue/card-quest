@@ -16,6 +16,7 @@ class BattleNet {
   using EndHandler = std::function<void(int player_index)>;
   using StateHandler = std::function<void(const std::string& snapshot)>;
   using BattleHandler = std::function<void()>;
+  using ResultHandler = std::function<void(bool win, unsigned seed)>;
 
   void SetMode(Mode mode) { mode_ = mode; }
   Mode mode() const { return mode_; }
@@ -27,6 +28,7 @@ class BattleNet {
   void SetEndHandler(EndHandler handler) { on_end_ = std::move(handler); }
   void SetStateHandler(StateHandler handler) { on_state_ = std::move(handler); }
   void SetBattleHandler(BattleHandler handler) { on_battle_ = std::move(handler); }
+  void SetResultHandler(ResultHandler handler) { on_result_ = std::move(handler); }
 
   // 主机：广播 BATTLE|0，通知客户端进入战斗。
   // 客户端：只切换模式，等待主机的 BATTLE|0。
@@ -51,6 +53,7 @@ class BattleNet {
   EndHandler on_end_;
   StateHandler on_state_;
   BattleHandler on_battle_;
+  ResultHandler on_result_;
 };
 
 }  // namespace net

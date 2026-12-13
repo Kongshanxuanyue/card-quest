@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 
+#include "NetCommon.h"
 #include "NetSession.h"
 
 namespace net {
@@ -58,6 +59,12 @@ void BattleNet::Poll() {
         if (on_battle_) on_battle_();
       } else if (line.rfind("STATE ", 0) == 0) {
         if (on_state_) on_state_(line.substr(6));
+      } else if (line.rfind("RESULT|", 0) == 0) {
+        const std::vector<std::string> parts = SplitString(line, '|');
+        if (parts.size() >= 3 && on_result_) {
+          on_result_(parts[1] == "1",
+                     static_cast<unsigned>(std::strtoul(parts[2].c_str(), nullptr, 10)));
+        }
       }
     }
   }
@@ -69,6 +76,7 @@ void BattleNet::Reset() {
   on_end_ = nullptr;
   on_state_ = nullptr;
   on_battle_ = nullptr;
+  on_result_ = nullptr;
 }
 
 }  // namespace net

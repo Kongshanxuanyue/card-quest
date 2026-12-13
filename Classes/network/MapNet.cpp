@@ -32,6 +32,9 @@ void MapNet::Poll() {
     } else {
       if (line.rfind("MAP|", 0) == 0) {
         if (on_map_) on_map_(line);
+      } else if (line.rfind("BATTLE|", 0) == 0) {
+        // 主机在地图上选完节点后广播 BATTLE，客户端从这里进入战斗。
+        if (on_battle_) on_battle_();
       } else if (line.rfind("RESULT|", 0) == 0) {
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {
@@ -47,6 +50,7 @@ void MapNet::Reset() {
   mode_ = Mode::kSingle;
   on_vote_ = nullptr;
   on_map_ = nullptr;
+  on_battle_ = nullptr;
   on_result_ = nullptr;
 }
 

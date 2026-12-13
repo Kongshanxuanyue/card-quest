@@ -13,6 +13,7 @@ class MapNet {
 
   using VoteHandler = std::function<void(int node_index)>;
   using MapHandler = std::function<void(const std::string& line)>;
+  using BattleHandler = std::function<void()>;
   using ResultHandler = std::function<void(bool win, unsigned seed)>;
 
   void SetMode(Mode mode) { mode_ = mode; }
@@ -21,6 +22,7 @@ class MapNet {
 
   void SetVoteHandler(VoteHandler handler) { on_vote_ = std::move(handler); }
   void SetMapHandler(MapHandler handler) { on_map_ = std::move(handler); }
+  void SetBattleHandler(BattleHandler handler) { on_battle_ = std::move(handler); }
   void SetResultHandler(ResultHandler handler) { on_result_ = std::move(handler); }
 
   // 客户端：把自己的选点发给主机。
@@ -36,6 +38,7 @@ class MapNet {
   Mode mode_ = Mode::kSingle;
   VoteHandler on_vote_;
   MapHandler on_map_;
+  BattleHandler on_battle_;
   ResultHandler on_result_;
 };
 
