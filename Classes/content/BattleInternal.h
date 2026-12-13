@@ -56,9 +56,13 @@ class Enemy {
   int hp() const;
   int max_hp() const;
   int block() const;
+  int poison() const;
   // 敌人没有配置行动时返回 nullptr。
   const Intent* intent() const;
   void TakeDamage(int amount);
+  void AddPoison(int amount);
+  int ConsumePoison();
+  void TickPoison();
   void TakeTurn(std::vector<Player>& players);
 
  private:
@@ -67,6 +71,7 @@ class Enemy {
   int max_hp_;
   int block_ = 0;
   int strength_ = 0;
+  int poison_ = 0;
   std::vector<Intent> pattern_;
   std::size_t intent_index_ = 0;
 };

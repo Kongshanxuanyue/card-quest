@@ -147,6 +147,10 @@ int Enemy::block() const {
   return block_;
 }
 
+int Enemy::poison() const {
+  return poison_;
+}
+
 const Intent* Enemy::intent() const {
   if (pattern_.empty()) {
     return nullptr;
@@ -156,6 +160,24 @@ const Intent* Enemy::intent() const {
 
 void Enemy::TakeDamage(int amount) {
   ApplyDamage(amount, block_, hp_);
+}
+
+void Enemy::AddPoison(int amount) {
+  poison_ = AddAmount(poison_, amount);
+}
+
+int Enemy::ConsumePoison() {
+  const int consumed = poison_;
+  poison_ = 0;
+  return consumed;
+}
+
+void Enemy::TickPoison() {
+  // 敌人行动前按当前层数直接扣血，再衰减一层。
+  if (poison_ > 0) {
+    hp_ = std::max(0, hp_ - poison_);
+    --poison_;
+  }
 }
 
 void Enemy::TakeTurn(std::vector<Player>& players) {
@@ -317,14 +339,26 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   if (card.cost > player->energy()) {
     return Reject(error, "能量不足。");
   }
-  if (card.poison != 0 || card.strength != 0 ||
-      card.vulnerable != 0 || card.energy != 0 || card.consume_poison || card.retain_block) {
+  if (card.strength != 0 || card.vulnerable != 0 || card.energy != 0 ||
+      card.retain_block) {
     return Reject(error, "这张牌的效果还未实现。");
   }
-  if (card.damage < 0 || card.block < 0 || card.draw < 0 ||
-      (card.damage == 0 && card.block == 0 && card.draw == 0) ||
+  if (card.damage < 0 || card.block < 0 || card.draw < 0 || card.poison < 0 ||
+      (card.damage == 0 && card.block == 0 && card.draw == 0 &&
+       card.poison == 0 && !card.consume_poison) ||
       (card.damage > 0 && card.hits <= 0)) {
-    return Reject(error, "卡牌的攻击、防御或抽牌数据无效。");
+    return Reject(error, "卡牌效果数据无效。");
+  }
+
+  int poison_added = card.poison;
+  if (poison_added > 0) {
+    for (const std::string& relic_id : player->relics()) {
+      const RelicDef& relic = GetRelic(relic_id);
+      if (relic.trigger == RelicTrigger::kCardPlayed &&
+          relic.effect == RelicEffect::kPoisonBonus && relic.value > 0) {
+        poison_added = AddAmount(poison_added, relic.value);
+      }
+    }
   }
 
   // 抽牌会追加到手牌末尾，原来的下标仍有效。结算完才弃掉打出的牌。
@@ -339,6 +373,13 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
     }
   }
   player->GainBlock(card.block);
+  if (card.consume_poison) {
+    // 耗毒只消耗出牌前留在敌人身上的层数。新毒在下面叠加。
+    impl_->enemy->TakeDamage(impl_->enemy->ConsumePoison());
+  }
+  if (poison_added > 0 && impl_->enemy->hp() > 0) {
+    impl_->enemy->AddPoison(poison_added);
+  }
   return true;
 }
 
@@ -354,6 +395,10 @@ bool Battle::EndTurn(int player_index, std::string* error) {
     }
   }
 
+  impl_->enemy->TickPoison();
+  if (over()) {
+    return true;
+  }
   impl_->enemy->TakeTurn(impl_->players);
   if (!over()) {
     for (Player& survivor : impl_->players) {
