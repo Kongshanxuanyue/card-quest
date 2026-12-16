@@ -88,6 +88,9 @@ class Run {
   // 生成地图消息，格式见 docs/接口契约.md 4.5
   std::string SerializeMap() const;
 
+  // 客户端接收完整 MAP 行，无需先开局。格式或数据非法时返回 false，原状态不变。
+  bool ApplyMap(const std::string& line);
+
  private:
   Run();
 

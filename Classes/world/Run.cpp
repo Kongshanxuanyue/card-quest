@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <random>
+#include <sstream>
 #include <utility>
 
 #include "RunInternal.h"
@@ -37,6 +38,58 @@ const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
   }
 
   return &map[floor_index][node_index];
+}
+
+// 保留末尾空字段，避免把缺少玩家信息等截断消息当成有效快照。
+std::vector<std::string> SplitFields(const std::string& text, char delimiter) {
+  std::vector<std::string> fields;
+  std::size_t start = 0;
+  while (true) {
+    const auto end = text.find(delimiter, start);
+    fields.push_back(text.substr(start, end - start));
+    if (end == std::string::npos) {
+      return fields;
+    }
+    start = end + 1;
+  }
+}
+
+template <typename T>
+bool ParseNumber(const std::string& text, T& value) {
+  if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
+    return false;
+  }
+  std::istringstream input(text);
+  return static_cast<bool>(input >> value) && input.eof();
+}
+
+bool ParseNodeIndex(const std::string& text, int& index) {
+  if (text == "-1") {
+    index = -1;
+    return true;
+  }
+  return ParseNumber(text, index);
+}
+
+bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes) {
+  const bool boss = floor == kFloorCount - 1;
+  const auto entries = SplitFields(text, ',');
+  if (entries.size() != (boss ? 1u : 3u)) {
+    return false;
+  }
+  const auto candidates = EnemyIdsForFloor(floor);
+  const std::string prefix = boss ? "boss:" : "battle:";
+  for (const auto& entry : entries) {
+    if (entry.compare(0, prefix.size(), prefix) != 0) {
+      return false;
+    }
+    const auto id = entry.substr(prefix.size());
+    if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) {
+      return false;
+    }
+    nodes.push_back({boss ? NodeType::kBoss : NodeType::kBattle, id});
+  }
+  return true;
 }
 
 void AppendCardIds(std::string& snapshot, const std::vector<int>& cards) {
@@ -398,6 +451,84 @@ std::string Run::SerializeMap() const {
                 std::to_string(player.max_hp);
   }
   return snapshot;
+}
+
+bool Run::ApplyMap(const std::string& line) {
+  constexpr std::size_t kFirstPlayer = 5 + kFloorCount;
+  const auto fields = SplitFields(line, '|');
+  if ((fields.size() != kFirstPlayer + 1 && fields.size() != kFirstPlayer + 2) ||
+      fields[0] != "MAP" || line.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+    return false;
+  }
+
+  Impl next;
+  int arrived = -1;
+  if (!ParseNumber(fields[1], next.floor) || next.floor >= kFloorCount ||
+      !ParseNumber(fields[2], next.seed) || next.seed == 0 ||
+      !ParseNodeIndex(fields[3], next.vote_node) || !ParseNodeIndex(fields[4], arrived)) {
+    return false;
+  }
+  next.last_seed = next.seed;
+  next.map.resize(kFloorCount);
+  for (int f = 0; f < kFloorCount; ++f) {
+    if (!ParseFloor(fields[5 + f], f, next.map[f])) {
+      return false;
+    }
+  }
+
+  if (next.floor == 0 ? arrived != -1 : !FindMapNode(next.map, next.floor - 1, arrived)) {
+    return false;
+  }
+  if (next.vote_node != -1) {
+    const bool reachable = next.floor == 0
+        ? FindMapNode(next.map, 0, next.vote_node) != nullptr
+        : AreMapNodesConnected(next.map, next.floor - 1, arrived, next.vote_node);
+    if (!reachable) {
+      return false;
+    }
+  }
+
+  // MAP 只带上一层落点。重连时没有收到的历史节点用 -1 表示。
+  next.cooperative = fields.size() == kFirstPlayer + 2;
+  const bool same_run = next.seed == impl_->seed && next.floor >= impl_->floor &&
+                        next.cooperative == impl_->cooperative && !impl_->chapter_finished;
+  if (same_run) {
+    next.visited = impl_->visited;
+  }
+  next.visited.resize(next.floor, -1);
+  if (next.floor > 0) {
+    next.visited.back() = arrived;
+  }
+
+  for (std::size_t i = kFirstPlayer; i < fields.size(); ++i) {
+    const auto parts = SplitFields(fields[i], ';');
+    if (parts.size() != 3 || parts[0].empty()) {
+      return false;
+    }
+    // MAP 没有牌组和遗物。同局保留已同步的数据，首次按角色名匹配初始配置。
+    RunPlayer player;
+    const auto seat = i - kFirstPlayer;
+    if (same_run && seat < impl_->players.size() && impl_->players[seat].name == parts[0]) {
+      player = impl_->players[seat];
+    } else {
+      for (const auto& character : Characters()) {
+        if (character.name == parts[0]) {
+          player = MakeRunPlayer(character.id);
+          break;
+        }
+      }
+    }
+    player.name = parts[0];
+    if (!ParseNumber(parts[1], player.hp) || !ParseNumber(parts[2], player.max_hp) ||
+        player.max_hp == 0 || player.hp > player.max_hp) {
+      return false;
+    }
+    next.players.push_back(std::move(player));
+  }
+
+  // 整条消息通过校验后再替换，同时清掉上一战的选择和待领奖状态。
+  *impl_ = std::move(next);
+  return true;
 }
 
 }  // namespace core
