@@ -7,6 +7,8 @@
 #include "BattleInternal.h"
 #include "Content.h"
 #include "framework/SceneUtil.h"
+#include "network/BattleNet.h"
+#include "network/NetSession.h"
 #include "world/Run.h"
 
 namespace core {
@@ -44,28 +46,56 @@ class BattleScene : public Scene {
  public:
   CREATE_FUNC(BattleScene);
 
-  bool Start(const std::function<void(bool)>& finish) {
+  bool Start(const std::function<void(bool)>& finish, bool host) {
     Run& run = Run::Get();
     const auto players = run.MakeSetups();
     const string& id = run.CurrentEnemy().enemy_id;
-    if (!finish || players.size() != 1 || players[0].hp <= 0 ||
-        players[0].deck.empty() || id.empty()) {
-      return false;
+    if (!finish || players.size() != (host ? 2u : 1u) || id.empty()) return false;
+    bool alive = false;
+    for (const auto& player : players) {
+      if (player.deck.empty()) return false;
+      if (player.hp > 0) alive = true;
     }
+    if (!alive) return false;
     battle_.Setup(players, id, run.seed() + run.floor() * 97);
     battle_.Start();
     if (!battle_.GetEnemy()) {
       return false;
     }
     finish_ = finish;
+    floor_ = run.floor();
+    if (host) {
+      network_.SetPlayHandler([this](int seat, int index) {
+        if (index >= 0) Resolve(seat, index);
+      });
+      network_.SetEndHandler([this](int seat) { Resolve(seat, -1); });
+      network_.StartHost();
+      network_.BroadcastState(battle_.Serialize());
+      scheduleUpdate();
+    }
     DrawBoard();
+    return true;
+  }
+
+  bool StartClient(const string& snapshot, int floor,
+                   const std::function<void(const string&)>& next) {
+    if (!next || !battle_.ApplySnapshot(snapshot) || battle_.player_count() != 2) return false;
+    floor_ = floor;
+    next_ = next;
+    network_.StartClient();
+    DrawBoard();
+    scheduleUpdate();
     return true;
   }
 
  private:
   Battle battle_;
   std::function<void(bool)> finish_;
-  int turn_ = 1;
+  net::BattleNet network_;
+  std::function<void(const string&)> next_;
+  int floor_ = 0;
+  bool pending_ = false;
+  float wait_ = 0;
   int page_ = 0;
   int offset_ = 0;
   bool show_relics_ = false;
@@ -74,6 +104,7 @@ class BattleScene : public Scene {
 
   // 等当前按钮的点击回调结束后再移除旧控件。
   void Refresh() {
+    if (refreshing_) return;
     refreshing_ = true;
     scheduleOnce([this](float) {
       removeAllChildren();
@@ -83,28 +114,84 @@ class BattleScene : public Scene {
   }
 
   void Act(int hand_index) {
-    if (refreshing_ || battle_.over()) {
-      return;
-    }
+    if (refreshing_ || battle_.over() || pending_) return;
     show_relics_ = false;
     offset_ = 0;
-    if (hand_index < 0) {
-      if (battle_.EndTurn(0, &error_) && !battle_.over()) {
-        ++turn_;
-        page_ = 0;
-      }
-    } else {
-      battle_.PlayCard(0, hand_index, &error_);
+    if (network_.MyPlayerIndex() == 1) {
+      if (hand_index < 0) network_.SendEnd();
+      else network_.SendPlay(hand_index);
+      pending_ = true;
+      wait_ = 0;
+      error_ = "等待主机确认";
+      Refresh();
+      return;
     }
+    Resolve(0, hand_index);
+  }
+
+  void Resolve(int seat, int hand_index) {
+    if (battle_.over()) return;
+    string error;
+    const int turn = battle_.turn();
+    if (hand_index < 0) {
+      battle_.EndTurn(seat, &error);
+    } else {
+      battle_.PlayCard(seat, hand_index, &error);
+    }
+    if (seat == 0) error_ = error;
+    if (turn != battle_.turn()) page_ = 0;
     if (battle_.over()) {
       Run& run = Run::Get();
-      run.SetHp(0, battle_.GetPlayer(0)->hp());
+      for (int i = 0; i < battle_.player_count(); ++i) {
+        run.SetHp(i, battle_.GetPlayer(i)->hp());
+      }
       if (battle_.win() && !run.boss_floor()) {
         run.RollReward();
         run.RollLoot();
       }
     }
+    if (network_.networked()) network_.BroadcastState(battle_.Serialize());
     Refresh();
+  }
+
+  void update(float delta) override {
+    if (network_.mode() == net::BattleNet::Mode::kHost) {
+      network_.Poll();
+      return;
+    }
+    if (pending_) {
+      wait_ += delta;
+      if (wait_ >= 5) {
+        error_ = "等待同步，请检查连接";
+        pending_ = false;
+        Refresh();
+      }
+    }
+    // BattleNet::Poll 会一次取空队列，跨场景时必须保留紧随 STATE 的奖励消息。
+    string line;
+    while (net::NetSession::Get().Poll(&line)) {
+      if (line.find("STATE ") == 0) {
+        const int turn = battle_.turn();
+        const auto history_size = battle_.log().size();
+        const auto discarded = battle_.GetPlayer(1)->DiscardPileCount();
+        const auto drawn = battle_.GetPlayer(1)->DrawPileCount();
+        if (!battle_.ApplySnapshot(line.substr(6))) continue;
+        if (turn != battle_.turn()) page_ = 0;
+        const Player& player = *battle_.GetPlayer(1);
+        // 队友也可能刚刚出牌。只收到他的变化时，继续等自己的操作结果。
+        const bool acted = turn != battle_.turn() || player.ended() || battle_.over() ||
+                           player.DiscardPileCount() != discarded || player.DrawPileCount() != drawn;
+        if (!pending_ || acted || history_size == battle_.log().size()) {
+          error_ = pending_ && !acted ? "操作未生效，请检查出牌条件" : "";
+          pending_ = false;
+        }
+        offset_ = 0;
+        Refresh();
+      } else if (line.find("REWARD|") == 0 || line.find("RESULT|") == 0) {
+        next_(line);
+        return;
+      }
+    }
   }
 
   void DrawHistory(const Player& player) {
@@ -201,12 +288,20 @@ class BattleScene : public Scene {
   }
 
   void DrawBoard() {
-    const Player& player = *battle_.GetPlayer(0);
+    const int seat = network_.MyPlayerIndex();
+    const Player& player = *battle_.GetPlayer(seat);
     const Enemy& enemy = *battle_.GetEnemy();
     MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
-    MakeLabel(this, "第 " + to_string(Run::Get().floor() + 1) + " 层     回合 " +
-              to_string(turn_), 20, {124, 607}, kMuted);
-    MakeLabel(this, error_, 18, {477, 607}, kCoral);
+    MakeLabel(this, "第 " + to_string(floor_ + 1) + " 层     回合 " +
+              to_string(battle_.turn()), 20, {124, 607}, kMuted);
+    if (network_.networked() && error_.empty()) {
+      const Player& ally = *battle_.GetPlayer(1 - seat);
+      const string status = ally.hp() == 0 ? "阵亡" : ally.ended() ? "已结束" : "行动中";
+      MakeLabel(this, "队友 " + ally.name() + "   生命 " + to_string(ally.hp()) +
+                "   护盾 " + to_string(ally.block()) + "   " + status, 16, {477, 607}, kMint);
+    } else {
+      MakeLabel(this, error_, 18, {477, 607}, kCoral);
+    }
     DrawHealth(this, 249, player.name(), player.hp(), player.max_hp(), player.block(), kMint);
     DrawHealth(this, 711, enemy.name(), enemy.hp(), enemy.max_hp(), enemy.block(), kCoral);
     MakeLabel(this, "能量  " + to_string(player.energy()), 20, {402, 486}, kGold);
@@ -214,10 +309,19 @@ class BattleScene : public Scene {
     DrawHistory(player);
     if (!battle_.over()) {
       MakeLabel(this, "敌人意图    " + enemy.IntentText(), 20, {812, 607}, kGold);
-      DrawHand(player);
+      if (player.ended() || player.hp() == 0) {
+        MakeLabel(this, player.ended() ? "等待队友结束回合" : "已阵亡，正在观战",
+                  22, {480, 180}, kMuted);
+      } else {
+        DrawHand(player);
+      }
       return;
     }
     MakeLabel(this, battle_.win() ? "战斗胜利" : "战斗失败", 36, {480, 224}, kGold);
+    if (seat == 1) {
+      MakeLabel(this, "等待主机继续", 20, {480, 130}, kMuted);
+      return;
+    }
     MakeButton(this, battle_.win() && !Run::Get().boss_floor() ? "领取奖励" : "查看结算",
                {480, 130}, [this] {
       if (refreshing_) return;
@@ -230,7 +334,18 @@ class BattleScene : public Scene {
 
 cocos2d::Scene* CreateBattleScene(const std::function<void(bool)>& finish) {
   auto scene = BattleScene::create();
-  return scene && scene->Start(finish) ? scene : nullptr;
+  return scene && scene->Start(finish, false) ? scene : nullptr;
+}
+
+cocos2d::Scene* CreateHostBattleScene(const std::function<void(bool)>& finish) {
+  auto scene = BattleScene::create();
+  return scene && scene->Start(finish, true) ? scene : nullptr;
+}
+
+cocos2d::Scene* CreateClientBattleScene(const std::string& snapshot, int floor,
+                                       const std::function<void(const std::string&)>& next) {
+  auto scene = BattleScene::create();
+  return scene && scene->StartClient(snapshot, floor, next) ? scene : nullptr;
 }
 
 }  // namespace core

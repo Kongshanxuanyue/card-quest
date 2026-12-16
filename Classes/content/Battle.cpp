@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "BattleInternal.h"
+#include "BattleWire.h"
 #include "Content.h"
 
 namespace core {
@@ -79,10 +80,12 @@ const std::vector<int>& Player::hand() const {
 }
 
 std::size_t Player::DrawPileCount() const {
+  if (remote_draw_ >= 0) return static_cast<std::size_t>(remote_draw_);
   return deck_.DrawCount();
 }
 
 std::size_t Player::DiscardPileCount() const {
+  if (remote_discard_ >= 0) return static_cast<std::size_t>(remote_discard_);
   return deck_.DiscardCount();
 }
 
@@ -238,6 +241,8 @@ struct Battle::Impl {
   std::unique_ptr<Enemy> enemy;
   unsigned seed = 0;
   bool started = false;
+  bool remote = false;
+  int turn = 1;
 
   bool IsOver() const {
     if (!started || !enemy) {
@@ -255,6 +260,7 @@ struct Battle::Impl {
   }
 
   bool CanAct(const Player* player, std::string* error) const {
+    if (remote) return Reject(error, "请将操作发送到主机。");
     if (!started || !enemy) {
       return Reject(error, "战斗尚未准备好。");
     }
@@ -439,6 +445,7 @@ bool Battle::EndTurn(int player_index, std::string* error) {
   impl_->log.push_back(impl_->enemy->name() + " · " + impl_->enemy->IntentText());
   impl_->enemy->TakeTurn(impl_->players);
   if (!over()) {
+    ++impl_->turn;
     for (Player& survivor : impl_->players) {
       if (survivor.hp() > 0) {
         survivor.DrawToHand(kCardsPerTurn);
@@ -459,6 +466,167 @@ bool Battle::win() const {
 
 const std::vector<std::string>& Battle::log() const {
   return impl_->log;
+}
+
+int Battle::turn() const {
+  return impl_->turn;
+}
+
+namespace wire {
+using std::string;
+using std::vector;
+
+vector<string> Split(const string& text, char delimiter) {
+  vector<string> fields;
+  std::size_t begin = 0;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == delimiter) {
+      fields.push_back(text.substr(begin, i - begin));
+      begin = i + 1;
+    }
+  }
+  fields.push_back(text.substr(begin));
+  return fields;
+}
+
+bool Number(const string& text, int& value) {
+  if (text.empty()) return false;
+  int n = 0;
+  for (char c : text) {
+    if (c < '0' || c > '9') return false;
+    const int digit = c - '0';
+    if (n > (std::numeric_limits<int>::max() - digit) / 10) return false;
+    n = 10 * n + digit;
+  }
+  value = n;
+  return true;
+}
+
+bool Cards(const string& text, vector<int>& cards) {
+  if (text.empty()) return true;
+  for (const auto& field : Split(text, ',')) {
+    int id = 0;
+    if (!Number(field, id) || GetCard(id).id != id) return false;
+    cards.push_back(id);
+  }
+  return true;
+}
+
+}  // namespace wire
+
+namespace {
+using std::string;
+using std::to_string;
+using std::vector;
+using wire::Number;
+using wire::Split;
+
+string PlainText(string text) {
+  for (char& c : text) {
+    if (c == '|' || c == '@' || c == '~' || c == '\r' || c == '\n') c = ' ';
+  }
+  return text;
+}
+
+bool ReadIntent(const string& text, EnemyDef& enemy) {
+  if (text == "待机") return true;
+  const auto parts = Split(text, ' ');
+  if (parts.size() != 2 || parts[1].empty()) return false;
+  Intent action;
+  if (parts[0] == "攻击") {
+    action.type = IntentType::kAttack;
+    if (!Number(parts[1], action.value)) return false;
+  } else {
+    if (parts[0] != "护盾" && parts[0] != "力量") return false;
+    action.type = parts[0] == "护盾" ? IntentType::kBlock : IntentType::kBuff;
+    if (parts[1][0] != '+' || !Number(parts[1].substr(1), action.value)) return false;
+  }
+  enemy.pattern.push_back(action);
+  return true;
+}
+}  // namespace
+
+std::string Battle::Serialize() const {
+  if (!impl_->started || !impl_->enemy) return {};
+  string data;
+  for (const Player& p : impl_->players) {
+    data += "P|" + PlainText(p.name()) + "|" + to_string(p.hp()) + "|" +
+            to_string(p.max_hp()) + "|" + to_string(p.block()) + "|" +
+            to_string(p.energy()) + "|回合 " + to_string(turn()) + "|" +
+            to_string(p.ended()) + "|" + to_string(p.hp() == 0) + "|";
+    for (std::size_t i = 0; i < p.relics().size(); ++i) {
+      if (i != 0) data += ',';
+      data += p.relics()[i];
+    }
+    data += '|';
+    for (std::size_t i = 0; i < p.hand().size(); ++i) {
+      if (i != 0) data += ',';
+      data += to_string(p.hand()[i]);
+    }
+    data += "|" + to_string(p.DrawPileCount()) + "|" + to_string(p.DiscardPileCount()) + "@";
+  }
+  const Enemy& enemy = *impl_->enemy;
+  data += "E|" + PlainText(enemy.name()) + "|" + to_string(enemy.hp()) + "|" +
+          to_string(enemy.max_hp()) + "|" + to_string(enemy.block()) + "|中毒 " +
+          to_string(enemy.poison()) + "|" + enemy.IntentText() + "@L|";
+  for (const auto& entry : log()) data += PlainText(entry) + "~";
+  return data + "@R|" + to_string(over()) + "|" + to_string(win());
+}
+
+bool Battle::ApplySnapshot(const std::string& snapshot) {
+  if (snapshot.find_first_of("\r\n") != string::npos) return false;
+  const auto sections = Split(snapshot, '@');
+  if (sections.size() != 4 && sections.size() != 5) return false;
+  // 在临时对象上校验整条消息，防止半条快照覆盖屏幕。
+  auto next = std::make_unique<Impl>();
+  const std::size_t count = sections.size() - 3;
+  if (impl_->remote && count != impl_->players.size()) return false;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto p = Split(sections[i], '|');
+    if (p.size() != 13 || p[0] != "P") return false;
+    PlayerSetup setup;
+    setup.name = p[1];
+    if (!Number(p[2], setup.hp) || !Number(p[3], setup.max_hp) ||
+        setup.max_hp == 0 || setup.hp > setup.max_hp) return false;
+    if (!p[9].empty()) setup.relics = Split(p[9], ',');
+    int round = 1;
+    const string prefix = "回合 ";
+    if (!p[6].empty() && (p[6].find(prefix) != 0 ||
+        !Number(p[6].substr(prefix.size()), round) || round == 0)) return false;
+    if (i > 0 && round != next->turn) return false;
+    next->turn = round;
+    next->players.emplace_back(setup, 0);
+    Player& player = next->players.back();
+    if (!Number(p[4], player.block_) || !Number(p[5], player.energy_) ||
+        (p[7] != "0" && p[7] != "1") || p[8] != to_string(setup.hp == 0) ||
+        !wire::Cards(p[10], player.hand_) || !Number(p[11], player.remote_draw_) ||
+        !Number(p[12], player.remote_discard_)) return false;
+    player.ended_ = p[7] == "1";
+  }
+  const auto e = Split(sections[count], '|');
+  if (e.size() != 7 || e[0] != "E") return false;
+  EnemyDef def;
+  def.name = e[1];
+  int hp = 0;
+  if (!Number(e[2], hp) || !Number(e[3], def.hp) || def.hp == 0 ||
+      hp > def.hp || !ReadIntent(e[6], def)) return false;
+  next->enemy = std::make_unique<Enemy>(def);
+  next->enemy->hp_ = hp;
+  const string poison = "中毒 ";
+  if (!Number(e[4], next->enemy->block_)) return false;
+  if (!e[5].empty() && (e[5].find(poison) != 0 ||
+      !Number(e[5].substr(poison.size()), next->enemy->poison_))) return false;
+
+  const auto history = Split(sections[count + 1], '|');
+  if (history.size() != 2 || history[0] != "L") return false;
+  next->log = Split(history[1], '~');
+  if (next->log.back().empty()) next->log.pop_back();
+  next->started = true;
+  next->remote = true;
+  const string result = "R|" + to_string(next->IsOver()) + "|" + to_string(hp == 0);
+  if (sections.back() != result) return false;
+  impl_.swap(next);
+  return true;
 }
 
 }  // namespace core

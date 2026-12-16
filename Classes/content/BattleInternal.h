@@ -36,6 +36,10 @@ class Player {
   void TakeDamage(int amount);
 
  private:
+  friend class Battle;
+  // 快照只提供张数，客户端没有牌堆顺序。
+  int remote_draw_ = -1;
+  int remote_discard_ = -1;
   CharacterId id_;
   std::string name_;
   int hp_;
@@ -67,6 +71,7 @@ class Enemy {
   void TakeTurn(std::vector<Player>& players);
 
  private:
+  friend class Battle;
   int IntentAmount() const;
   std::string name_;
   int hp_;
