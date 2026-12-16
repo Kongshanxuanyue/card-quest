@@ -158,6 +158,29 @@ const Intent* Enemy::intent() const {
   return &pattern_[intent_index_];
 }
 
+int Enemy::IntentAmount() const {
+  const Intent* action = intent();
+  if (!action) {
+    return 0;
+  }
+  const int amount = std::max(0, action->value);
+  return action->type == IntentType::kAttack ? AddAmount(amount, strength_) : amount;
+}
+
+std::string Enemy::IntentText() const {
+  const Intent* action = intent();
+  if (!action) {
+    return "待机";
+  }
+  const std::string value = std::to_string(IntentAmount());
+  switch (action->type) {
+    case IntentType::kAttack: return "攻击 " + value;
+    case IntentType::kBlock: return "护盾 +" + value;
+    case IntentType::kBuff: return "力量 +" + value;
+  }
+  return "待机";
+}
+
 void Enemy::TakeDamage(int amount) {
   ApplyDamage(amount, block_, hp_);
 }
@@ -187,13 +210,13 @@ void Enemy::TakeTurn(std::vector<Player>& players) {
     return;
   }
 
-  const int amount = std::max(0, action->value);
+  const int amount = IntentAmount();
   switch (action->type) {
     case IntentType::kAttack:
       // 双人基础规则先攻击席位顺序中第一位存活的玩家。
       for (Player& player : players) {
         if (player.hp() > 0) {
-          player.TakeDamage(AddAmount(amount, strength_));
+          player.TakeDamage(amount);
           break;
         }
       }
@@ -210,6 +233,7 @@ void Enemy::TakeTurn(std::vector<Player>& players) {
 
 struct Battle::Impl {
   std::vector<Player> players;
+  std::vector<std::string> log;
   std::string enemy_id;
   std::unique_ptr<Enemy> enemy;
   unsigned seed = 0;
@@ -301,6 +325,7 @@ void Battle::Start() {
     const EnemyDef& definition = core::GetEnemy(impl_->enemy_id);
     if (definition.id == impl_->enemy_id && definition.hp > 0) {
       impl_->enemy = std::make_unique<Enemy>(definition);
+      impl_->log.push_back("遭遇" + definition.name + "，战斗开始");
     }
   }
   impl_->started = true;
@@ -350,6 +375,7 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
     return Reject(error, "卡牌效果数据无效。");
   }
 
+  const int old_hp = impl_->enemy->hp();
   int poison_added = card.poison;
   if (poison_added > 0) {
     for (const std::string& relic_id : player->relics()) {
@@ -380,6 +406,11 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   if (poison_added > 0 && impl_->enemy->hp() > 0) {
     impl_->enemy->AddPoison(poison_added);
   }
+  std::string entry = player->name() + "使出「" + card.name + "」";
+  if (old_hp > impl_->enemy->hp()) {
+    entry += "，敌人失去 " + std::to_string(old_hp - impl_->enemy->hp()) + " 点生命";
+  }
+  impl_->log.push_back(entry);
   return true;
 }
 
@@ -389,16 +420,23 @@ bool Battle::EndTurn(int player_index, std::string* error) {
     return false;
   }
   player->FinishTurn();
+  impl_->log.push_back(player->name() + "结束回合");
   for (const Player& teammate : impl_->players) {
     if (teammate.hp() > 0 && !teammate.ended()) {
       return true;
     }
   }
 
+  const int old_hp = impl_->enemy->hp();
   impl_->enemy->TickPoison();
+  if (impl_->enemy->hp() < old_hp) {
+    impl_->log.push_back("中毒使敌人失去 " +
+                         std::to_string(old_hp - impl_->enemy->hp()) + " 点生命");
+  }
   if (over()) {
     return true;
   }
+  impl_->log.push_back(impl_->enemy->name() + " · " + impl_->enemy->IntentText());
   impl_->enemy->TakeTurn(impl_->players);
   if (!over()) {
     for (Player& survivor : impl_->players) {
@@ -417,6 +455,10 @@ bool Battle::over() const {
 
 bool Battle::win() const {
   return over() && impl_->enemy->hp() == 0;
+}
+
+const std::vector<std::string>& Battle::log() const {
+  return impl_->log;
 }
 
 }  // namespace core

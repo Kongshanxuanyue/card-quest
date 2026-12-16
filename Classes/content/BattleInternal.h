@@ -59,6 +59,7 @@ class Enemy {
   int poison() const;
   // 敌人没有配置行动时返回 nullptr。
   const Intent* intent() const;
+  std::string IntentText() const;
   void TakeDamage(int amount);
   void AddPoison(int amount);
   int ConsumePoison();
@@ -66,6 +67,7 @@ class Enemy {
   void TakeTurn(std::vector<Player>& players);
 
  private:
+  int IntentAmount() const;
   std::string name_;
   int hp_;
   int max_hp_;
