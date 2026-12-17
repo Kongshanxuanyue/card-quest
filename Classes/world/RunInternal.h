@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "content/Types.h"
+#include "Run.h"
 
 namespace core {
 
@@ -24,5 +24,9 @@ struct RunPlayer {
 
 // 基础版：4 层小章节（3 层普通 + 1 层首领）
 const int kFloorCount = 4;
+
+// to_index 是 from_floor + 1 层的节点下标，选路和绘制连线共用这个规则。
+bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,
+                          int from_floor, int from_index, int to_index);
 
 }  // namespace core

@@ -69,6 +69,10 @@ class Run {
   // A 生成奖励消息用，格式见 docs/接口契约.md 4.6
   std::string SerializeReward() const;
 
+  // 客户端先接收 MAP 建立席位，再应用完整 REWARD 行。失败不修改本局。
+  // 重发不会重复获得遗物，选牌后等待主机下发下一张地图。
+  bool ApplyReward(const std::string& line);
+
   // ---- B 内部：只有地图场景用，可自由调整 ----
 
   int floor_count() const;
@@ -78,6 +82,7 @@ class Run {
   void ChooseNode(int index);
   int chosen_node() const;
   int arrived_node() const;
+  int visited_node(int floor_index) const;
   bool CanEnterNode(int index) const;
   NodeType current_node_type() const;
 
@@ -86,6 +91,9 @@ class Run {
 
   // 生成地图消息，格式见 docs/接口契约.md 4.5
   std::string SerializeMap() const;
+
+  // 客户端接收完整 MAP 行，无需先开局。格式或数据非法时返回 false，原状态不变。
+  bool ApplyMap(const std::string& line);
 
  private:
   Run();
