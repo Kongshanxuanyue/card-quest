@@ -92,6 +92,28 @@ bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes)
   return true;
 }
 
+std::vector<int> RewardPool(CharacterId id) {
+  auto cards = RewardCardIds(id);
+  std::sort(cards.begin(), cards.end());
+  cards.erase(std::unique(cards.begin(), cards.end()), cards.end());
+  return cards;
+}
+
+bool ParseCardIds(const std::string& text, std::vector<int>& cards) {
+  cards.clear();
+  if (text.empty()) {
+    return true;
+  }
+  for (const auto& field : SplitFields(text, ',')) {
+    int id = 0;
+    if (!ParseNumber(field, id) || GetCard(id).id != id) {
+      return false;
+    }
+    cards.push_back(id);
+  }
+  return true;
+}
+
 void AppendCardIds(std::string& snapshot, const std::vector<int>& cards) {
   for (std::size_t i = 0; i < cards.size(); ++i) {
     if (i != 0) {
@@ -123,6 +145,7 @@ struct Run::Impl {
   int vote_node = -1;
   bool cooperative = false;
   bool chapter_finished = false;
+  bool received_reward = false;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
   std::vector<std::vector<int>> reward_cards;
@@ -256,9 +279,7 @@ std::vector<std::vector<int>> Run::RollReward() {
   std::vector<std::vector<int>> rewards;
   rewards.reserve(impl_->players.size());
   for (const auto& player : impl_->players) {
-    auto cards = RewardCardIds(player.id);
-    std::sort(cards.begin(), cards.end());
-    cards.erase(std::unique(cards.begin(), cards.end()), cards.end());
+    auto cards = RewardPool(player.id);
     std::shuffle(cards.begin(), cards.end(), random);
     if (cards.size() > 3) {
       cards.resize(3);
@@ -342,8 +363,68 @@ std::string Run::SerializeReward() const {
   return snapshot;
 }
 
+bool Run::ApplyReward(const std::string& line) {
+  const auto fields = SplitFields(line, '|');
+  const std::size_t seats = impl_->cooperative ? 2u : 1u;
+  if (fields.size() != 9 || fields[0] != "REWARD" || impl_->chapter_finished ||
+      impl_->players.size() != seats) {
+    return false;
+  }
+  // 单机也保留四个空客席字段，避免把错位或截断的双人消息当作单人奖励。
+  if (seats == 1 && (!fields[2].empty() || !fields[4].empty() ||
+                     !fields[6].empty() || !fields[8].empty())) {
+    return false;
+  }
+
+  auto players = impl_->players;
+  std::vector<std::vector<int>> offers(seats);
+  std::vector<LootDrop> loot(seats);
+  for (std::size_t i = 0; i < seats; ++i) {
+    auto& player = players[i];
+    if (!ParseCardIds(fields[1 + i], offers[i]) ||
+        !ParseCardIds(fields[5 + i], player.deck) ||
+        !ParseNumber(fields[7 + i], player.hp) || player.hp > player.max_hp) {
+      return false;
+    }
+
+    // 候选牌遵循主机的角色池和去重规则，牌组则允许同一张牌出现多次。
+    auto pool = RewardPool(player.id);
+    if (offers[i].size() != std::min<std::size_t>(3, pool.size())) {
+      return false;
+    }
+    for (int id : offers[i]) {
+      const auto it = std::find(pool.begin(), pool.end(), id);
+      if (it == pool.end()) {
+        return false;
+      }
+      pool.erase(it);
+    }
+
+    // 仅替换本轮追加的遗物，保留之前楼层获得的同名遗物。
+    if (i < impl_->loot.size() && !impl_->loot[i].relic.empty()) {
+      player.relics.pop_back();
+    }
+    const auto& id = fields[3 + i];
+    if (!id.empty()) {
+      const auto& relic = GetRelic(id);
+      if (relic.id != id || (relic.owner != kRelicUniversal &&
+                             relic.owner != static_cast<int>(player.id))) {
+        return false;
+      }
+      player.relics.push_back(id);
+      loot[i].relic = id;
+    }
+  }
+
+  impl_->players = std::move(players);
+  impl_->reward_cards = std::move(offers);
+  impl_->loot = std::move(loot);
+  impl_->received_reward = true;
+  return true;
+}
+
 void Run::TakeReward(int host_index, int client_index) {
-  if (impl_->reward_cards.empty()) {
+  if (impl_->received_reward || impl_->reward_cards.empty()) {
     return;
   }
 
