@@ -9,5 +9,4 @@ const cocos2d::Color3B kCyan(146, 239, 220), kOrange(255, 162, 102);
 const cocos2d::Color4B kInk(13, 20, 30, 255), kPanel(31, 44, 59, 255);
 const cocos2d::Color4B kGlass(20, 35, 46, 181), kLine(60, 89, 104, 255);
 const cocos2d::Color4B kPrimary(157, 244, 221, 255), kSecondary(61, 81, 94, 198);
-const cocos2d::Color4B kArtGround(5, 6, 24, 255);
 }  // namespace palette

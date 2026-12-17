@@ -17,18 +17,6 @@ namespace {
 using namespace cocos2d;
 using namespace palette;
 
-void Backdrop(Scene* scene) {
-  uiutil::MakePanel(scene, {960, 640}, {480, 320}, kInk);
-  if (!FileUtils::getInstance()->isFileExist("practice/belfry.jpg")) return;
-  auto art = Sprite::create("practice/belfry.jpg");
-  if (!art) return;
-  // 宽、高两个缩放比例取较大值，让背景等比铺满窗口。
-  const auto size = art->getContentSize();
-  art->setScale(std::max(960 / size.width, 640 / size.height));
-  art->setPosition(480, 320);
-  scene->addChild(art);
-}
-
 void DeckList(Node* parent, const core::CharacterDef& role, float x, float top, float width) {
   uiutil::MakeLeftLabel(parent, "初始牌组 · " + std::to_string(role.deck.size()) + " 张", 18, x, top, kCyan);
   // 总张数取自原始牌组。这里按编号合并重复项，让玩家可以逐行比较两位角色的起始牌。
@@ -37,7 +25,8 @@ void DeckList(Node* parent, const core::CharacterDef& role, float x, float top, 
   int row = 0;
   for (const auto& entry : copies) {
     const float y = top - 35 - 27 * row++;
-    uiutil::MakeLeftLabel(parent, core::GetCard(entry.first).name, 18, x, y, kText);
+    uiutil::RoundedArt(parent, core::CardArtPath(entry.first), {24, 24}, {x + 12, y - 2}, 5);
+    uiutil::MakeLeftLabel(parent, core::GetCard(entry.first).name, 17, x + 35, y, kText);
     auto count = uiutil::MakeLeftLabel(parent, "× " + std::to_string(entry.second), 17, x + width, y, kMuted);
     count->setAnchorPoint(Vec2::ANCHOR_MIDDLE_RIGHT);
   }
@@ -48,19 +37,19 @@ Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSo
   const bool warden = role.id == core::CharacterId::kWarrior;
   auto pane = Node::create();
   scene->addChild(pane);
-  Surface(pane, {872, 440}, {480, 292}, kPanel, 30, true);
-  RoundedArt(pane, warden ? "practice/warden.jpg" : "practice/herbalist.jpg",
+  Frost(pane, {872, 440}, {480, 292}, 30, {480, 320}, 960);
+  RoundedArt(pane, warden ? "ui/warden.jpg" : "ui/herbalist.jpg",
              {294, 306}, {221, 327}, 22);
   uiutil::MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
   uiutil::MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
-  uiutil::MakeLeftLabel(pane, warden ? "用盾换伤害，或留下护盾抵挡回击。" :
-                      "用毒层换能量，或让余毒在回合末发作。", 18, 404, 378, kText);
+  const auto style = warden ? "用架盾抵挡攻击，用撞钟步攻守兼备。" : "叠加中毒，或用催化提前引爆。";
+  uiutil::MakeLeftLabel(pane, style, 18, 404, 378, kText);
   MakePanel(pane, {469, 1}, {638, 347}, kLine);
   DeckList(pane, role, 405, 315, 460);
   // 两个角色共用同一个出发位置。选中的面板可见时，它的按钮才会收取点击。
   auto enter = MakePanelButton(pane, "以" + role.name + "出发", {221, 123}, 274, kPrimary,
       [id = role.id, start] { core::Run::Get().NewGame(id); start(id); });
-  if (role.deck.empty()) {
+  if (role.deck.empty() || !start) {
     enter->setEnabled(false);
     uiutil::MakeLeftLabel(pane, "起始牌组为空，请检查卡表", 16, 405, 105, kOrange);
   }
@@ -70,35 +59,29 @@ Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSo
 Scene* CharacterSelect(const StartSolo& start) {
   using namespace uiutil;
   auto scene = Scene::create();
-  PageGround(scene);
+  Belfry(scene, {480, 320});
+  MakePanel(scene, {960, 640}, {480, 320}, {8, 19, 30, 165});
   BackButton(scene, [] { Director::getInstance()->popScene(); });
   uiutil::MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
-  uiutil::MakeLeftLabel(scene, "首战后可选一张牌，带着剩余生命挑战洪钟。", 17, 48, 544, kMuted);
+  uiutil::MakeLeftLabel(scene, "沿地图选路，战后选牌或跳过。带着剩余生命和遗物挑战首领。", 17, 48, 544, kMuted);
   std::array<Node*, 2> panes = {{
-      CharacterPanel(scene, core::TrialCharacter(core::CharacterId::kWarrior), start),
-      CharacterPanel(scene, core::TrialCharacter(core::CharacterId::kPoisoner), start)}};
+      CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start),
+      CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start)}};
   panes[1]->setVisible(false);
-  Surface(scene, {224, 48}, {803, 591}, kPanel, 24, true);
-  auto active = Surface(scene, {106, 40}, {749, 591}, kSecondary, 20, true);
-  auto choose = [panes, active](int index) {
+  MakeRoleTabs(scene, {803, 591}, 108, core::CharacterId::kWarrior, [panes](core::CharacterId role) {
+    const int index = role == core::CharacterId::kWarrior ? 0 : 1;
     if (panes[index]->isVisible()) return;
     panes[1-index]->setVisible(false);
     panes[index]->setVisible(true);
     panes[index]->stopAllActions();
     panes[index]->setPosition(Vec2::ZERO);
     Reveal(panes[index], 9);
-    const Vec2 target(index ? 857.f : 749.f, 591);
-    active->stopAllActions();
-    if (MotionEnabled()) active->runAction(EaseSineOut::create(MoveTo::create(.18f, target)));
-    else active->setPosition(target);
-  };
-  MakeSegmentButton(scene, "守钟人", {749, 591}, 108, [choose] { choose(0); });
-  MakeSegmentButton(scene, "雾药师", {857, 591}, 108, [choose] { choose(1); });
+  });
   Reveal(panes[0]);
   return scene;
 }
 
-// 四个入口共用一份选择状态：悬停临时预览，点击后记住选择，从子页面返回时仍指向该入口。
+// 四个入口共用一份选择状态：悬停预览，点击后记住选择，弹出子页面时恢复选择。
 class MenuDock final : public Node {
  public:
   CREATE_FUNC(MenuDock);
@@ -155,33 +138,35 @@ class MenuDock final : public Node {
 };
 }  // 匿名命名空间
 
-// “开始冒险”在主菜单上方打开选人页，返回时会露出原菜单。“钟楼练习场”走单独的练习入口。
-cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_practice, const StartSolo& start,
-                               const std::function<void()>& open_relic_demo,
+// 单人选角和图鉴叠放在主菜单上，返回时保留入口的选中状态。
+cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_cards, const StartSolo& start,
+                               const std::function<void()>& open_relics,
                                const std::function<void()>& open_lobby) {
   auto scene = cocos2d::Scene::create();
-  Backdrop(scene);
-  auto shade = LayerGradient::create({9, 20, 32, 12}, {6, 14, 24, 228}, {0, -1});
+  uiutil::MakePanel(scene, {960, 640}, {480, 320}, kInk);
+  uiutil::Belfry(scene, {480, 320});
+  auto shade = LayerGradient::create({9, 20, 32, 0}, {6, 14, 24, 148}, {0, -1});
   scene->addChild(shade);
   auto hero = Node::create();
   scene->addChild(hero);
-  uiutil::MakeLeftLabel(hero, "卡组构筑冒险", 20, 60, 299, kCyan);
-  uiutil::MakeLeftLabel(hero, "雾钟塔", 82, 52, 230, kText);
+  // 标题落在钟楼左侧的暗部，副标题与菜单分开排版，避免遮挡右侧铜钟。
+  auto title = uiutil::MakeLeftLabel(hero, "雾钟塔", 102, 94, 371, kText);
+  title->enableShadow({3, 13, 25, 205}, {2, -5});
+  uiutil::MakePanel(hero, {49, 2}, {128, 276}, Color4B(kOrange));
+  uiutil::MakeLeftLabel(hero, "卡组构筑  ·  钟楼冒险", 18, 170, 279, kCyan);
   uiutil::Reveal(hero, 16);
   auto dock = MenuDock::create();
   scene->addChild(dock);
+  const auto& roles = core::Characters();
+  const bool ready = roles.size() == 2 && std::all_of(roles.begin(), roles.end(),
+      [](const core::CharacterDef& role) { return !role.deck.empty(); });
   dock->AddOption("开始冒险", [start] {
     Director::getInstance()->pushScene(CharacterSelect(start));
-  });
-  dock->AddOption("联机大厅", open_lobby, static_cast<bool>(open_lobby));
-  const auto& roles = core::Characters();
-  const bool ready = std::any_of(roles.begin(), roles.end(),
-                                 [](const core::CharacterDef& role) { return !role.deck.empty(); });
-  dock->AddOption("钟楼练习场", open_practice, ready && open_practice);
-  if (open_relic_demo && !core::GetCharacter(core::CharacterId::kPoisoner).deck.empty()) {
-    dock->AddOption("雾药师 · 遗物演练", open_relic_demo);
-  }
-  if (!ready) uiutil::MakeLeftLabel(scene, "请检查卡表 cards/cards.json", 16, 60, 155, kOrange);
+  }, ready && start);
+  dock->AddOption("联机大厅", open_lobby, ready && open_lobby);
+  dock->AddOption("卡牌图鉴", open_cards, static_cast<bool>(open_cards));
+  dock->AddOption("遗物图鉴", open_relics, static_cast<bool>(open_relics));
+  if (!ready) uiutil::MakeLeftLabel(scene, "无法读取初始牌组，请检查 cards/cards.json", 16, 60, 155, kOrange);
   uiutil::Reveal(dock, 14);
   return scene;
 }
