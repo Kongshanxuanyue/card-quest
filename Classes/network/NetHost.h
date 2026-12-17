@@ -20,6 +20,9 @@ class NetHost {
 
   void SendLine(const std::string& line);
   bool PollLine(std::string* line);
+  // [C集成-01] C（刘建韬）：按前缀取消息，供场景交接使用。
+  bool PeekLine(std::string* line);
+  bool TakeLineIf(const std::string& prefix, std::string* line);
   void Stop();
 
  private:

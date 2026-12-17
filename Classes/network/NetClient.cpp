@@ -80,6 +80,14 @@ void NetClient::SendLine(const std::string& line) {
 
 bool NetClient::PollLine(std::string* line) { return inbox_.Poll(line); }
 
+// [C集成-01] C（刘建韬）：不消费队列，只查看下一条。
+bool NetClient::PeekLine(std::string* line) { return inbox_.Peek(line); }
+
+// [C集成-01] C（刘建韬）：只消费匹配前缀的消息。
+bool NetClient::TakeLineIf(const std::string& prefix, std::string* line) {
+  return inbox_.TakeIf(prefix, line);
+}
+
 void NetClient::Stop() {
   running_.store(false);
   {

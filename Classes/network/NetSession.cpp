@@ -73,6 +73,30 @@ bool NetSession::Poll(std::string* line) {
   return impl_->client.PollLine(line);
 }
 
+// [C集成-01] C（刘建韬）：只查看队首，主机重连时同样补发最后一次状态。
+bool NetSession::Peek(std::string* line) {
+  if (!impl_->started) return false;
+  if (impl_->host_mode) {
+    if (impl_->host.ConsumeNewConnection() && !impl_->last_state.empty()) {
+      impl_->host.SendLine(impl_->last_state);
+    }
+    return impl_->host.PeekLine(line);
+  }
+  return impl_->client.PeekLine(line);
+}
+
+// [C集成-01] C（刘建韬）：只消费匹配前缀的消息，其他消息留给下一个场景。
+bool NetSession::TakeIf(const std::string& prefix, std::string* line) {
+  if (!impl_->started) return false;
+  if (impl_->host_mode) {
+    if (impl_->host.ConsumeNewConnection() && !impl_->last_state.empty()) {
+      impl_->host.SendLine(impl_->last_state);
+    }
+    return impl_->host.TakeLineIf(prefix, line);
+  }
+  return impl_->client.TakeLineIf(prefix, line);
+}
+
 void NetSession::Close() {
   impl_->host.Stop();
   impl_->client.Stop();

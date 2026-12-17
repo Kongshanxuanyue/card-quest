@@ -22,25 +22,32 @@ bool MapNet::BroadcastMap(const std::string& serialized_map) {
 void MapNet::Poll() {
   if (!networked()) return;
 
+  // [C集成-02] C（刘建韬）：只消费地图阶段的消息，STATE/REWARD 留给下一个场景。
   std::string line;
-  while (NetSession::Get().Poll(&line)) {
+  while (NetSession::Get().Peek(&line)) {
     if (mode_ == Mode::kHost) {
-      // 主机只接收客户端的举手选点，真正进入哪个节点仍由主机决定。
       if (line.rfind("VOTE ", 0) == 0) {
+        NetSession::Get().TakeIf("VOTE ", &line);
         if (on_vote_) on_vote_(std::atoi(line.c_str() + 5));
+      } else {
+        break;
       }
     } else {
       if (line.rfind("MAP|", 0) == 0) {
+        NetSession::Get().TakeIf("MAP|", &line);
         if (on_map_) on_map_(line);
       } else if (line.rfind("BATTLE|", 0) == 0) {
-        // 主机在地图上选完节点后广播 BATTLE，客户端从这里进入战斗。
+        NetSession::Get().TakeIf("BATTLE|", &line);
         if (on_battle_) on_battle_();
       } else if (line.rfind("RESULT|", 0) == 0) {
+        NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {
           on_result_(parts[1] == "1",
                      static_cast<unsigned>(std::strtoul(parts[2].c_str(), nullptr, 10)));
         }
+      } else {
+        break;
       }
     }
   }

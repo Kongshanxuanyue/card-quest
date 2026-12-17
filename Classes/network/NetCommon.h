@@ -51,6 +51,10 @@ class LineBuffer {
  public:
   void Push(const char* data, int size);
   bool Poll(std::string* line);
+  // [C集成-01] C（刘建韬）：只查看队首，不弹出；用于场景间消息交接。
+  bool Peek(std::string* line);
+  // [C集成-01] C（刘建韬）：队首匹配前缀时才弹出，避免吞掉其他场景的消息。
+  bool TakeIf(const std::string& prefix, std::string* line);
 
  private:
   std::mutex mutex_;

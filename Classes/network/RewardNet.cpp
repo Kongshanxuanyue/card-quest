@@ -29,22 +29,29 @@ bool RewardNet::BroadcastResult(bool win, unsigned seed) {
 void RewardNet::Poll() {
   if (!networked()) return;
 
+  // [C集成-02] C（刘建韬）：只消费奖励阶段的消息，MAP/STATE 留给下一层地图。
   std::string line;
-  while (NetSession::Get().Poll(&line)) {
+  while (NetSession::Get().Peek(&line)) {
     if (mode_ == Mode::kHost) {
-      // 主机等客户端选完，再统一执行 TakeReward。
       if (line.rfind("REWARD ", 0) == 0) {
+        NetSession::Get().TakeIf("REWARD ", &line);
         if (on_choice_) on_choice_(std::atoi(line.c_str() + 7));
+      } else {
+        break;
       }
     } else {
       if (line.rfind("REWARD|", 0) == 0) {
+        NetSession::Get().TakeIf("REWARD|", &line);
         if (on_reward_) on_reward_(line);
       } else if (line.rfind("RESULT|", 0) == 0) {
+        NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {
           on_result_(parts[1] == "1",
                      static_cast<unsigned>(std::strtoul(parts[2].c_str(), nullptr, 10)));
         }
+      } else {
+        break;
       }
     }
   }

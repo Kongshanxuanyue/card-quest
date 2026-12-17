@@ -49,4 +49,21 @@ bool LineBuffer::Poll(std::string* line) {
   return true;
 }
 
+// [C集成-01] C（刘建韬）：场景切换时先看队首，避免适配层抢走下一条消息。
+bool LineBuffer::Peek(std::string* line) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (inbox_.empty()) return false;
+  if (line != nullptr) *line = inbox_.front();
+  return true;
+}
+
+// [C集成-01] C（刘建韬）：只消费自己前缀的消息，其他消息留在队列里。
+bool LineBuffer::TakeIf(const std::string& prefix, std::string* line) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (inbox_.empty() || inbox_.front().rfind(prefix, 0) != 0) return false;
+  if (line != nullptr) *line = inbox_.front();
+  inbox_.pop();
+  return true;
+}
+
 }  // namespace net

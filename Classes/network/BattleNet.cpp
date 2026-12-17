@@ -44,27 +44,32 @@ bool BattleNet::BroadcastResult(bool win, unsigned seed) {
 void BattleNet::Poll() {
   if (!networked()) return;
 
+  // [C集成-02] C（刘建韬）：只消费战斗阶段的消息，REWARD/MAP 留给后面的场景。
   std::string line;
-  while (NetSession::Get().Poll(&line)) {
+  while (NetSession::Get().Peek(&line)) {
     if (mode_ == Mode::kHost) {
-      // 主机只接收客户端的操作，战斗结算仍由主机执行。
       if (line.rfind("PLAY ", 0) == 0) {
+        NetSession::Get().TakeIf("PLAY ", &line);
         if (on_play_) on_play_(1, std::atoi(line.c_str() + 5));
       } else if (line == "END") {
+        NetSession::Get().TakeIf("END", &line);
         if (on_end_) on_end_(1);
+      } else {
+        break;
       }
     } else {
-      // 客户端只接收主机的开局和快照。
-      if (line.rfind("BATTLE|", 0) == 0) {
-        if (on_battle_) on_battle_();
-      } else if (line.rfind("STATE ", 0) == 0) {
+      if (line.rfind("STATE ", 0) == 0) {
+        NetSession::Get().TakeIf("STATE ", &line);
         if (on_state_) on_state_(line.substr(6));
       } else if (line.rfind("RESULT|", 0) == 0) {
+        NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {
           on_result_(parts[1] == "1",
                      static_cast<unsigned>(std::strtoul(parts[2].c_str(), nullptr, 10)));
         }
+      } else {
+        break;
       }
     }
   }

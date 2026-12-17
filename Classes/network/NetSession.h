@@ -40,6 +40,10 @@ class NetSession {
   // 非阻塞：每帧在 update() 里循环取空，不能阻塞等待
   bool Poll(std::string* line);
 
+  // [C集成-01] C（刘建韬）：按前缀查看/取消息，避免场景切换时适配层吞掉下一条消息。
+  bool Peek(std::string* line);
+  bool TakeIf(const std::string& prefix, std::string* line);
+
  private:
   NetSession();
 
