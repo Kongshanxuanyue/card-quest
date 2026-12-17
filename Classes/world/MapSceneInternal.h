@@ -25,4 +25,7 @@ class MapSceneBase : public cocos2d::Scene {
   bool leaving_ = false;
 };
 
+// 奖励页已消费并应用下一层 MAP，进入时立即绘制，无需等待主机重复发送。
+cocos2d::Scene* CreateSyncedClientMap(const std::function<void()>& enter_battle);
+
 }  // namespace core

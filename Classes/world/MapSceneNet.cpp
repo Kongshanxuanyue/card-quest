@@ -28,6 +28,11 @@ class NetworkMapScene final : public MapSceneBase {
     scheduleUpdate();
   }
 
+  void ShowMap() {
+    ready_ = true;
+    Render();
+  }
+
   void onExit() override {
     unscheduleUpdate();
     network_.Reset();
@@ -44,8 +49,7 @@ class NetworkMapScene final : public MapSceneBase {
     std::string line;
     while (net::NetSession::Get().Poll(&line)) {
       if (line.rfind("MAP|", 0) == 0 && Run::Get().ApplyMap(line)) {
-        ready_ = true;
-        Render();
+        ShowMap();
       } else if (ready_ && line == "BATTLE|0") {
         EnterBattle();
         return;
@@ -71,6 +75,15 @@ class NetworkMapScene final : public MapSceneBase {
 cocos2d::Scene* CreateMapScene(bool host, const std::function<void()>& enter_battle) {
   auto scene = NetworkMapScene::create();
   if (scene) scene->Connect(host, enter_battle);
+  return scene;
+}
+
+cocos2d::Scene* CreateSyncedClientMap(const std::function<void()>& enter_battle) {
+  auto scene = NetworkMapScene::create();
+  if (scene) {
+    scene->Connect(false, enter_battle);
+    scene->ShowMap();
+  }
   return scene;
 }
 
