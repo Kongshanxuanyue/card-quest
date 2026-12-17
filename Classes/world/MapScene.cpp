@@ -1,5 +1,8 @@
 #include "MapScene.h"
 
+#include <algorithm>
+
+#include "MapSceneInternal.h"
 #include "RunInternal.h"
 #include "content/Content.h"
 #include "framework/SceneUtil.h"
@@ -76,7 +79,7 @@ void DrawRoutes(Node* root, const Run& run) {
 }
 
 void DrawStop(Node* root, Vec2 pos, const MapNode& node, bool active,
-              bool visited, bool voted) {
+              bool visited, bool voted, bool client) {
   const bool boss = node.type == NodeType::kBoss;
   const auto color = active ? kMint : visited ? kGold : boss ? Color3B(226, 154, 166) : kMuted;
   auto ink = DrawNode::create();
@@ -97,14 +100,14 @@ void DrawStop(Node* root, Vec2 pos, const MapNode& node, bool active,
   auto name = Text(root, enemy.name.empty() ? node.enemy_id : enemy.name,
                    19, pos, active ? kLight : color);
   if (name->getContentSize().width > 82) name->setScale(82 / name->getContentSize().width);
-  if (voted) Text(root, "队友推荐", 15, pos + Vec2(0, 45), kGold);
+  if (voted) Text(root, client ? "已推荐" : "队友推荐", 15, pos + Vec2(0, 45), kGold);
 }
 
 }  // namespace
 
-cocos2d::Scene* CreateMapScene(const std::function<void()>& enter_battle) {
-  using namespace cocos2d;
-  auto scene = Scene::create();
+void MapSceneBase::Setup(const std::function<void()>& enter_battle, bool client) {
+  enter_battle_ = enter_battle;
+  client_ = client;
   auto root = Node::create();
   const auto director = Director::getInstance();
   const auto size = director->getVisibleSize();
@@ -112,10 +115,39 @@ cocos2d::Scene* CreateMapScene(const std::function<void()>& enter_battle) {
   root->setAnchorPoint({.5f, .5f});
   root->setScale(std::min(size.width / 960, size.height / 640));
   root->setPosition(director->getVisibleOrigin() + Vec2(size.width / 2, size.height / 2));
-  scene->addChild(root);
-  const auto& run = Run::Get();
+  addChild(root);
   DrawSky(root);
   Text(root, "冒险地图", 31, {109, 598}, kLight);
+  content_ = Node::create();
+  root->addChild(content_);
+  if (client_) {
+    Text(content_, "等待主机同步地图", 23, {480, 301}, kLight);
+  } else {
+    Render();
+  }
+}
+
+void MapSceneBase::EnterBattle() {
+  if (leaving_ || !enter_battle_) return;
+  leaving_ = true;
+  unscheduleUpdate();
+  if (menu_) menu_->setEnabled(false);
+  enter_battle_();
+}
+
+void MapSceneBase::Select(int index) {
+  auto& run = Run::Get();
+  if (!enter_battle_) return;
+  run.ChooseNode(index);
+  if (run.chosen_node() == index && !run.CurrentEnemy().enemy_id.empty()) {
+    EnterBattle();
+  }
+}
+
+void MapSceneBase::Render() {
+  auto root = content_;
+  root->removeAllChildren();
+  const auto& run = Run::Get();
   Text(root, "第 " + std::to_string(run.floor() + 1) + " / " +
        std::to_string(run.floor_count()) + " 层", 19, {244, 595}, kMint);
   float x = 915;
@@ -128,6 +160,7 @@ cocos2d::Scene* CreateMapScene(const std::function<void()>& enter_battle) {
 
   DrawRoutes(root, run);
   auto menu = Menu::create();
+  menu_ = menu;
   menu->setPosition(Vec2::ZERO);
   root->addChild(menu, 1);
   for (int f = 0; f < run.floor_count(); ++f) {
@@ -140,26 +173,29 @@ cocos2d::Scene* CreateMapScene(const std::function<void()>& enter_battle) {
       const Vec2 pos = Position(f, i, count);
       const bool active = f == run.floor() && run.CanEnterNode(i);
       DrawStop(root, pos, nodes[i], active, run.visited_node(f) == i,
-               active && run.vote_node() == i);
+               active && run.vote_node() == i, client_);
       if (!active) continue;
-      auto item = MenuItem::create([f, i, enter_battle](Ref* sender) {
-        auto& current = Run::Get();
-        if (!enter_battle || current.floor() != f || !current.CanEnterNode(i)) return;
-        current.ChooseNode(i);
-        if (current.chosen_node() != i || current.CurrentEnemy().enemy_id.empty()) return;
-        static_cast<Menu*>(static_cast<MenuItem*>(sender)->getParent())->setEnabled(false);
-        enter_battle();
+      auto item = MenuItem::create([this, f, i](Ref*) {
+        const auto& current = Run::Get();
+        if (leaving_ || current.floor() != f || !current.CanEnterNode(i)) return;
+        Select(i);
       });
       item->setContentSize({146, 58});
       item->setPosition(pos);
       menu->addChild(item);
     }
   }
-  Text(root, "点击亮起的节点进入战斗", 18, {145, 37}, kLight);
+  Text(root, client_ ? "点击节点推荐路线，等待主机选定" : "点击亮起的节点进入战斗",
+       18, {190, 37}, kLight);
   Text(root, "可进入", 16, {510, 37}, kMint);
   Text(root, "已走过", 16, {620, 37}, kGold);
   Text(root, "暂不可达", 16, {751, 37}, kMuted);
   Text(root, "首领", 16, {875, 37}, Color3B(226, 154, 166));
+}
+
+cocos2d::Scene* CreateMapScene(const std::function<void()>& enter_battle) {
+  auto scene = MapSceneBase::create();
+  if (scene) scene->Setup(enter_battle, false);
   return scene;
 }
 
