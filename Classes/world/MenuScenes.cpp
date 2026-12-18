@@ -82,6 +82,7 @@ Scene* HostMap() {
   return core::CreateMapScene(true, [] {
     auto battle = core::CreateHostBattleScene(FinishHostBattle);
     if (!battle) {
+      Run::Get().CancelFailedBattleStart();
       auto retry = HostMap();
       uiutil::MakeLabel(retry, "无法开战，请检查角色、牌组和敌人", 18, {480, 100});
       Replace(retry);

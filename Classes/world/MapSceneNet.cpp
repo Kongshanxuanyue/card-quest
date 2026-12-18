@@ -18,7 +18,7 @@ class NetworkMapScene final : public MapSceneBase {
     if (host) {
       network_.SetVoteHandler([this](int index) {
         auto& run = Run::Get();
-        if (!run.CanEnterNode(index)) return;
+        if (run.vote_node() == index || !run.CanEnterNode(index)) return;
         run.SetVote(index);
         network_.BroadcastMap(run.SerializeMap());
         Render();
@@ -60,7 +60,7 @@ class NetworkMapScene final : public MapSceneBase {
  private:
   void Select(int index) override {
     if (network_.mode() == net::MapNet::Mode::kClient) {
-      if (ready_) network_.SendVote(index);
+      if (ready_ && Run::Get().CanEnterNode(index)) network_.SendVote(index);
     } else {
       MapSceneBase::Select(index);
     }

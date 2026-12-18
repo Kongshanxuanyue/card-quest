@@ -22,8 +22,13 @@ struct RunPlayer {
   std::vector<std::string> relics;
 };
 
-// 基础版：4 层小章节（3 层普通 + 1 层首领）
-const int kFloorCount = 4;
+// V1 消息没有层数字段，只能按原版配置解析。新版布局直接使用 map.size()。
+constexpr int kLegacyWidths[] = {3, 3, 3, 1};
+constexpr int kLegacyFloorCount = sizeof(kLegacyWidths) / sizeof(kLegacyWidths[0]);
+
+using TowerMap = std::vector<std::vector<MapNode>>;
+TowerMap MakeFixedTower();
+bool ValidateTower(const TowerMap& map);
 
 // to_index 是 from_floor + 1 层的节点下标，选路和绘制连线共用这个规则。
 bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,

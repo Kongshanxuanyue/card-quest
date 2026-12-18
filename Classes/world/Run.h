@@ -2,7 +2,7 @@
 
 // ============================================================================
 // 主责：B（冒险与地图）
-// 范围：跨模块方法签名固定；B 内部方法、RunPlayer、kFloorCount 和私有实现可自由调整。
+// 范围：跨模块方法签名固定；B 内部方法、RunPlayer、楼层配置和私有实现可自由调整。
 // 内部类型放在 RunInternal.h，其他模块不需要 include。
 // 注意：TakeReward 内部自动推进楼层，外部不要重复推进。
 // ============================================================================
@@ -23,10 +23,21 @@ struct LootDrop {
   std::string relic;
 };
 
-// 共享结构：地图上的一个节点
+// B 模块预览用分类。共享枚举由 A 维护，协议按名称编码，V1 不发送扩展类型。
+namespace room {
+constexpr NodeType kElite = static_cast<NodeType>(2);
+constexpr NodeType kShop = static_cast<NodeType>(3);
+constexpr NodeType kEvent = static_cast<NodeType>(4);
+constexpr NodeType kRest = static_cast<NodeType>(5);
+}  // namespace room
+
+// 保留前两项的顺序，兼容基础版 {type, enemy_id} 初始化。
 struct MapNode {
   NodeType type = NodeType::kBattle;
-  std::string enemy_id;
+  std::string enemy_id;  // 仅战斗使用，V2 公开地图不传此字段。
+  int node_id = -1;     // 本局唯一。-1 表示基础版未分配。
+  int column = -1;      // 从左到右，起点为 0。
+  std::vector<int> next_ids{};  // 下一层的节点 ID，不是数组下标。
 };
 
 // 一局冒险：种子、地图、玩家、奖励、路线投票
@@ -75,11 +86,16 @@ class Run {
 
   // ---- B 内部：只有地图场景用，可自由调整 ----
 
+  // 离线预览。传入已走过的节点 ID，停在待选层；失败不替换当前局。
+  bool StartMapPreview(CharacterId id, const std::vector<std::vector<MapNode>>& layout,
+                       const std::vector<int>& visited_ids = {});
   int floor_count() const;
   const std::vector<std::vector<MapNode>>& map() const;
   const std::vector<RunPlayer>& players() const;
 
   void ChooseNode(int index);
+  // 仅在创建战斗场景失败时撤销锁定，允许重新选路。
+  void CancelFailedBattleStart();
   int chosen_node() const;
   int arrived_node() const;
   int visited_node(int floor_index) const;

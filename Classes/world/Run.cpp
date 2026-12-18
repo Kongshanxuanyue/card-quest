@@ -4,10 +4,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <random>
+#include <set>
 #include <sstream>
 #include <utility>
 
 #include "RunInternal.h"
+#include "NodeProtocol.h"
 #include "content/Content.h"
 
 namespace core {
@@ -38,6 +40,32 @@ const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
   }
 
   return &map[floor_index][node_index];
+}
+
+// V1 没有传连线。生成或恢复地图时补齐一次，此后所有入口只读 next_ids。
+void ConnectLegacyMap(TowerMap& map) {
+  int id = 0;
+  for (auto& row : map) {
+    int column = 0;
+    for (auto& node : row) {
+      node.node_id = id++;
+      node.column = column++;
+    }
+  }
+  for (std::size_t f = 1; f < map.size(); ++f) {
+    for (auto& source : map[f - 1]) {
+      for (const auto& target : map[f]) {
+        if (target.type == NodeType::kBoss || std::abs(source.column - target.column) <= 1) {
+          source.next_ids.push_back(target.node_id);
+        }
+      }
+    }
+  }
+}
+
+bool Reachable(const TowerMap& map, int floor, int arrived, int index) {
+  if (floor == 0) return FindMapNode(map, 0, index) != nullptr;
+  return floor > 0 && AreMapNodesConnected(map, floor - 1, arrived, index);
 }
 
 // 保留末尾空字段，避免把缺少玩家信息等截断消息当成有效快照。
@@ -72,9 +100,9 @@ bool ParseNodeIndex(const std::string& text, int& index) {
 }
 
 bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes) {
-  const bool boss = floor == kFloorCount - 1;
+  const bool boss = floor == kLegacyFloorCount - 1;
   const auto entries = SplitFields(text, ',');
-  if (entries.size() != (boss ? 1u : 3u)) {
+  if (entries.size() != static_cast<std::size_t>(kLegacyWidths[floor])) {
     return false;
   }
   const auto candidates = EnemyIdsForFloor(floor);
@@ -125,15 +153,111 @@ void AppendCardIds(std::string& snapshot, const std::vector<int>& cards) {
 
 }  // namespace
 
+// 固定预览图。各行依次为类型、待揭晓的敌人、局内 ID、列号和下一层 ID。
+TowerMap MakeFixedTower() {
+  using T = NodeType;
+  return {
+    // 第 1 层
+    {{T::kBattle, "", 0, 0, {3, 4}},
+     {T::kBattle, "", 1, 1, {4, 5}},
+     {T::kBattle, "", 2, 2, {5}}},
+    // 第 2 层
+    {{T::kBattle, "", 3, 0, {6, 7}},
+     {room::kEvent, "", 4, 1, {7}},
+     {T::kBattle, "", 5, 2, {7, 8}}},
+    // 第 3 层
+    {{room::kShop, "", 6, 0, {9}},
+     {T::kBattle, "", 7, 1, {9, 10, 11}},
+     {room::kEvent, "", 8, 2, {11}}},
+    // 第 4 层
+    {{T::kBattle, "", 9, 0, {12}},
+     {room::kRest, "", 10, 1, {12, 13, 14}},
+     {T::kBattle, "", 11, 2, {14}}},
+    // 第 5 层
+    {{room::kShop, "", 12, 0, {15, 16}},
+     {T::kBattle, "", 13, 1, {16}},
+     {room::kElite, "", 14, 2, {16, 17}}},
+    // 第 6 层
+    {{room::kRest, "", 15, 0, {18, 19}},
+     {room::kEvent, "", 16, 1, {19}},
+     {T::kBattle, "", 17, 2, {19, 20}}},
+    // 第 7 层
+    {{room::kElite, "", 18, 0, {21, 22}},
+     {T::kBattle, "", 19, 1, {22}},
+     {room::kEvent, "", 20, 2, {22, 23}}},
+    // 第 8 层
+    {{room::kEvent, "", 21, 0, {24}},
+     {T::kBattle, "", 22, 1, {24, 25, 26}},
+     {room::kRest, "", 23, 2, {26}}},
+    // 第 9 层
+    {{T::kBattle, "", 24, 0, {27, 28}},
+     {room::kShop, "", 25, 1, {28}},
+     {room::kEvent, "", 26, 2, {28, 29}}},
+    // 第 10 层
+    {{room::kRest, "", 27, 0, {30}},
+     {T::kBattle, "", 28, 1, {30, 31, 32}},
+     {room::kElite, "", 29, 2, {32}}},
+    // 第 11 层
+    {{room::kEvent, "", 30, 0, {33, 34}},
+     {room::kShop, "", 31, 1, {34}},
+     {T::kBattle, "", 32, 2, {34, 35}}},
+    // 第 12 层
+    {{T::kBattle, "", 33, 0, {36}},
+     {room::kElite, "", 34, 1, {36, 37, 38}},
+     {room::kEvent, "", 35, 2, {38}}},
+    // 第 13 层
+    {{T::kBattle, "", 36, 0, {39}},
+     {T::kBattle, "", 37, 1, {39, 40, 41}},
+     {room::kShop, "", 38, 2, {41}}},
+    // 第 14 层
+    {{room::kRest, "", 39, 0, {42}},
+     {room::kShop, "", 40, 1, {42}},
+     {room::kRest, "", 41, 2, {42}}},
+    // 第 15 层
+    {{T::kBoss, "", 42, 1, {}}},
+  };
+}
+
+bool ValidateTower(const TowerMap& map) {
+  if (map.size() < 2) return false;
+  std::set<int> ids;
+  std::set<int> incoming;
+  for (std::size_t f = 0; f < map.size(); ++f) {
+    const bool top = f + 1 == map.size();
+    const auto& row = map[f];
+    if (top ? row.size() != 1 : (row.size() < 2 || row.size() > 4)) return false;
+    std::set<int> columns;
+    std::set<int> destinations;
+    for (const auto& node : row) {
+      const auto* route = node_protocol::FindRoute(node.type);
+      if (!route || (node.type == NodeType::kBoss) != top ||
+          (route->scene != node_protocol::Scene::kBattle && !node.enemy_id.empty()) ||
+          node.node_id < 0 || !ids.insert(node.node_id).second ||
+          node.column < 0 || node.column >= 4 || !columns.insert(node.column).second ||
+          (f > 0 && !incoming.count(node.node_id)) || node.next_ids.empty() != top) {
+        return false;
+      }
+      std::set<int> edges;
+      for (int id : node.next_ids) {
+        if (!edges.insert(id).second) return false;
+        destinations.insert(id);
+      }
+    }
+    // 下一层每个节点都要有入边，且不能有多余的目标 ID。
+    if (f > 0 && incoming.size() != row.size()) return false;
+    incoming.swap(destinations);
+  }
+  return true;
+}
+
 bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,
                           int from_floor, int from_index, int to_index) {
-  if (FindMapNode(map, from_floor, from_index) == nullptr) {
-    return false;
-  }
-
+  const auto* source = FindMapNode(map, from_floor, from_index);
+  if (!source || source->node_id < 0) return false;
   const MapNode* target = FindMapNode(map, from_floor + 1, to_index);
-  return target != nullptr &&
-         (target->type == NodeType::kBoss || std::abs(from_index - to_index) <= 1);
+  if (!target || target->node_id < 0) return false;
+  const auto& edges = source->next_ids;
+  return std::find(edges.begin(), edges.end(), target->node_id) != edges.end();
 }
 
 struct Run::Impl {
@@ -146,17 +270,22 @@ struct Run::Impl {
   bool cooperative = false;
   bool chapter_finished = false;
   bool received_reward = false;
+  bool preview = false;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
   std::vector<std::vector<int>> reward_cards;
   std::vector<LootDrop> loot;
 
   bool CanRollRewards() const {
-    return chosen_node >= 0 && players.size() == (cooperative ? 2u : 1u);
+    return !preview && chosen_node >= 0 && players.size() == (cooperative ? 2u : 1u);
   }
 
   bool RewardsPending() const {
     return !reward_cards.empty() || !loot.empty();
+  }
+
+  bool CanSelect() const {
+    return !chapter_finished && chosen_node < 0 && !RewardsPending();
   }
 
   void Start(CharacterId host, unsigned requested_seed, bool coop) {
@@ -166,17 +295,17 @@ struct Run::Impl {
     next.last_seed = next.seed;
     next.cooperative = coop;
     std::mt19937 random(next.seed);
-    next.map.reserve(kFloorCount);
-    for (int floor_index = 0; floor_index < kFloorCount; ++floor_index) {
+    next.map.reserve(kLegacyFloorCount);
+    for (int floor_index = 0; floor_index < kLegacyFloorCount; ++floor_index) {
       const auto candidates = EnemyIdsForFloor(floor_index);
       // 缺少候选时保留原来的冒险状态，避免启动只有部分楼层的一局。
       if (candidates.empty()) {
         return;
       }
 
-      const bool boss = floor_index == kFloorCount - 1;
+      const bool boss = floor_index == kLegacyFloorCount - 1;
       const NodeType type = boss ? NodeType::kBoss : NodeType::kBattle;
-      const std::size_t node_count = boss ? 1 : 3;
+      const std::size_t node_count = kLegacyWidths[floor_index];
       std::uniform_int_distribution<std::size_t> pick(0, candidates.size() - 1);
       next.map.emplace_back();
       auto& nodes = next.map.back();
@@ -186,6 +315,7 @@ struct Run::Impl {
       }
     }
 
+    ConnectLegacyMap(next.map);
     next.players.push_back(MakeRunPlayer(host));
     *this = std::move(next);
   }
@@ -202,6 +332,31 @@ Run::~Run() = default;
 
 void Run::NewGame(CharacterId id, unsigned seed) {
   impl_->Start(id, seed, false);
+}
+
+bool Run::StartMapPreview(CharacterId id, const TowerMap& layout,
+                          const std::vector<int>& visited_ids) {
+  if (visited_ids.size() >= layout.size() || !ValidateTower(layout)) return false;
+  Impl next;
+  next.preview = true;
+  for (int node_id : visited_ids) {
+    const auto& row = layout[next.floor];
+    const auto it = std::find_if(row.begin(), row.end(), [node_id](const MapNode& n) {
+      return n.node_id == node_id;
+    });
+    if (it == row.end()) return false;
+    const int index = static_cast<int>(it - row.begin());
+    if (next.floor > 0 &&
+        !AreMapNodesConnected(layout, next.floor - 1, next.visited.back(), index)) {
+      return false;
+    }
+    next.visited.push_back(index);
+    ++next.floor;
+  }
+  next.map = layout;
+  next.players.push_back(MakeRunPlayer(id));
+  *impl_ = std::move(next);
+  return true;
 }
 
 void Run::NewCoopGame(CharacterId host, unsigned seed) {
@@ -364,6 +519,7 @@ std::string Run::SerializeReward() const {
 }
 
 bool Run::ApplyReward(const std::string& line) {
+  if (impl_->preview) return false;
   const auto fields = SplitFields(line, '|');
   const std::size_t seats = impl_->cooperative ? 2u : 1u;
   if (fields.size() != 9 || fields[0] != "REWARD" || impl_->chapter_finished ||
@@ -478,20 +634,19 @@ int Run::visited_node(int floor_index) const {
 }
 
 bool Run::CanEnterNode(int index) const {
-  if (impl_->chapter_finished || impl_->RewardsPending()) {
-    return false;
-  }
-  if (impl_->floor == 0) {
-    return FindMapNode(impl_->map, 0, index) != nullptr;
-  }
-
-  return AreMapNodesConnected(impl_->map, impl_->floor - 1, arrived_node(),
-                              index);
+  return impl_->CanSelect() && Reachable(impl_->map, floor(), arrived_node(), index);
 }
 
 void Run::ChooseNode(int index) {
   if (CanEnterNode(index)) {
     impl_->chosen_node = index;
+  }
+}
+
+void Run::CancelFailedBattleStart() {
+  if (!impl_->chapter_finished && !impl_->RewardsPending() &&
+      !CurrentEnemy().enemy_id.empty()) {
+    impl_->chosen_node = -1;
   }
 }
 
@@ -504,7 +659,7 @@ const MapNode& Run::CurrentEnemy() const {
 NodeType Run::current_node_type() const { return CurrentEnemy().type; }
 
 void Run::SetVote(int index) {
-  if (index == -1 || CanEnterNode(index)) {
+  if (index == -1 ? impl_->CanSelect() : CanEnterNode(index)) {
     impl_->vote_node = index;
   }
 }
@@ -512,6 +667,7 @@ void Run::SetVote(int index) {
 int Run::vote_node() const { return impl_->vote_node; }
 
 std::string Run::SerializeMap() const {
+  if (impl_->preview) return {};
   std::string snapshot = "MAP|" + std::to_string(floor()) + '|' +
                          std::to_string(seed()) + '|' +
                          std::to_string(vote_node()) + '|' +
@@ -523,6 +679,8 @@ std::string Run::SerializeMap() const {
         snapshot += ',';
       }
       const auto& node = nodes[i];
+      // 基础版协议不能把精英或非战斗节点误报成普通战斗。
+      if (node.type != NodeType::kBattle && node.type != NodeType::kBoss) return {};
       snapshot += node.type == NodeType::kBoss ? "boss:" : "battle:";
       snapshot += node.enemy_id;
     }
@@ -535,7 +693,7 @@ std::string Run::SerializeMap() const {
 }
 
 bool Run::ApplyMap(const std::string& line) {
-  constexpr std::size_t kFirstPlayer = 5 + kFloorCount;
+  constexpr std::size_t kFirstPlayer = 5 + kLegacyFloorCount;
   const auto fields = SplitFields(line, '|');
   if ((fields.size() != kFirstPlayer + 1 && fields.size() != kFirstPlayer + 2) ||
       fields[0] != "MAP" || line.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
@@ -544,14 +702,14 @@ bool Run::ApplyMap(const std::string& line) {
 
   Impl next;
   int arrived = -1;
-  if (!ParseNumber(fields[1], next.floor) || next.floor >= kFloorCount ||
+  if (!ParseNumber(fields[1], next.floor) || next.floor >= kLegacyFloorCount ||
       !ParseNumber(fields[2], next.seed) || next.seed == 0 ||
       !ParseNodeIndex(fields[3], next.vote_node) || !ParseNodeIndex(fields[4], arrived)) {
     return false;
   }
   next.last_seed = next.seed;
-  next.map.resize(kFloorCount);
-  for (int f = 0; f < kFloorCount; ++f) {
+  next.map.resize(kLegacyFloorCount);
+  for (int f = 0; f < kLegacyFloorCount; ++f) {
     if (!ParseFloor(fields[5 + f], f, next.map[f])) {
       return false;
     }
@@ -560,13 +718,9 @@ bool Run::ApplyMap(const std::string& line) {
   if (next.floor == 0 ? arrived != -1 : !FindMapNode(next.map, next.floor - 1, arrived)) {
     return false;
   }
-  if (next.vote_node != -1) {
-    const bool reachable = next.floor == 0
-        ? FindMapNode(next.map, 0, next.vote_node) != nullptr
-        : AreMapNodesConnected(next.map, next.floor - 1, arrived, next.vote_node);
-    if (!reachable) {
-      return false;
-    }
+  ConnectLegacyMap(next.map);
+  if (next.vote_node != -1 && !Reachable(next.map, next.floor, arrived, next.vote_node)) {
+    return false;
   }
 
   // MAP 只带上一层落点。重连时没有收到的历史节点用 -1 表示。

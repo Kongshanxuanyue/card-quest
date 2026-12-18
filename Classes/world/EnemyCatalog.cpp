@@ -28,10 +28,10 @@ const EnemyDef& GetEnemy(const std::string& id) {
 }
 
 std::vector<std::string> EnemyIdsForFloor(int floor) {
-  if (floor < 0 || floor >= kFloorCount) {
+  if (floor < 0 || floor >= kLegacyFloorCount) {
     return {};
   }
-  if (floor == kFloorCount - 1) {
+  if (floor == kLegacyFloorCount - 1) {
     return {"mirror"};
   }
   return {"slime", "thief"};

@@ -137,7 +137,7 @@ void MapSceneBase::EnterBattle() {
 
 void MapSceneBase::Select(int index) {
   auto& run = Run::Get();
-  if (!enter_battle_) return;
+  if (!enter_battle_ || leaving_ || !run.CanEnterNode(index)) return;
   run.ChooseNode(index);
   if (run.chosen_node() == index && !run.CurrentEnemy().enemy_id.empty()) {
     EnterBattle();
