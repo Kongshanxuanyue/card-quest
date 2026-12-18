@@ -17,6 +17,8 @@ class NetClient {
 
   bool Connect(const std::string& ip, int port);
   bool IsConnected() const { return connected_.load(); }
+  // 断线后已经尝试重连的次数，供“正在重连”提示使用。
+  int ReconnectAttempts() const { return reconnect_attempts_.load(); }
 
   void SendLine(const std::string& line);
   bool PollLine(std::string* line);
@@ -38,6 +40,7 @@ class NetClient {
   LineBuffer inbox_;
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
+  std::atomic<int> reconnect_attempts_{0};
 };
 
 }  // namespace net

@@ -48,6 +48,22 @@ bool NetSession::Started() const {
   return impl_->started;
 }
 
+NetSession::LinkState NetSession::State() const {
+  if (!impl_->started) return LinkState::kStopped;
+  if (impl_->host_mode) {
+    if (impl_->host.HasClient()) return LinkState::kConnected;
+    if (impl_->host.EverConnected()) return LinkState::kPeerOffline;
+    return LinkState::kWaiting;
+  }
+  if (impl_->client.IsConnected()) return LinkState::kConnected;
+  return LinkState::kConnecting;
+}
+
+int NetSession::ReconnectAttempts() const {
+  if (!impl_->started || impl_->host_mode) return 0;
+  return impl_->client.ReconnectAttempts();
+}
+
 void NetSession::Send(const std::string& line) {
   if (!impl_->started) return;
   if (impl_->host_mode) {

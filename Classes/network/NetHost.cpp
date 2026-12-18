@@ -26,6 +26,7 @@ bool NetHost::Start(int port) {
   }
 
   running_.store(true);
+  ever_connected_.store(false);
   thread_ = std::thread(&NetHost::ThreadMain, this);
   return true;
 }
@@ -39,6 +40,7 @@ void NetHost::ThreadMain() {
 
     client_socket_ = client;
     connected_.store(true);
+    ever_connected_.store(true);  // 记录曾经接入过，断线后可提示“对手掉线”
     new_connection_.store(true);  // 通知会话层：有新连接（重连时补发状态）
     RecvLoop();
     connected_.store(false);

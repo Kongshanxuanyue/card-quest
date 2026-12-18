@@ -1,12 +1,18 @@
 #include "LobbyScene.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 
 #include "content/Content.h"
 #include "framework/SceneUtil.h"
 #include "network/NetSession.h"
+#include "network/NetStatusOverlay.h"
 #include "world/Run.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 USING_NS_CC;
 
@@ -35,20 +41,61 @@ bool LobbyScene::init() {
 
   addChild(LayerColor::create(Color4B(24, 30, 42, 255), visible.width, visible.height), -1);
 
+  // 本机信息与房间名在进入大厅时就确定，主机创建房间时直接复用。
+  local_ip_ = net::GetLocalIPv4();
+  std::string tail = local_ip_;
+  const size_t dot = tail.find_last_of('.');
+  if (dot != std::string::npos) tail = tail.substr(dot + 1);
+  room_name_ = "房主" + tail + "的房间";
+
   uiutil::MakeLabel(this, "联机对战（局域网）", 32, Vec2(center.x, center.y + 250));
-  uiutil::MakeLabel(this, "房主创建房间；另一台电脑输入房主 IP 后加入", 13,
+  uiutil::MakeLabel(this, "主机创建房间自动广播；另一台电脑从房间列表选择，或手动输入 IP 后加入", 13,
                     Vec2(center.x, center.y + 215), Color3B(150, 160, 180));
 
   status_label_ = uiutil::MakeLabel(this, "请选择创建房间或加入房间", 19,
-                                    Vec2(center.x, center.y + 170), Color3B(220, 220, 160));
+                                    Vec2(center.x, center.y + 180), Color3B(220, 220, 160));
 
-  ip_label_ = uiutil::MakeLabel(this, "", 17, Vec2(center.x, center.y + 120),
+  // ---- 局域网房间列表（左侧，加入前可见）----
+  room_list_title_ =
+      uiutil::MakeLabel(this, "局域网房间（搜索中…）", 16, Vec2(30, center.y + 148),
+                        Color3B(150, 160, 180));
+  room_list_title_->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
+
+  room_menu_ = Menu::create();
+  room_menu_->setPosition(Vec2::ZERO);
+  addChild(room_menu_, 1);
+  for (size_t i = 0; i < room_buttons_.size(); ++i) {
+    auto label = Label::createWithSystemFont("", "Microsoft YaHei", 16);
+    label->setDimensions(200, 24);
+    label->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
+    label->setOverflow(Label::Overflow::SHRINK);  // 长房间名自动缩小，避免溢出
+    label->setTextColor(Color4B(120, 210, 240, 255));
+    auto item = MenuItemLabel::create(label, [this, i](Ref*) { SelectRoom(static_cast<int>(i)); });
+    item->setPosition(Vec2(130, center.y + 118 - static_cast<float>(i) * 34.0f));
+    item->setVisible(false);
+    room_menu_->addChild(item);
+    room_buttons_[i] = item;
+  }
+
+  // ---- 客户端手动输入 IP ----
+  ip_label_ = uiutil::MakeLabel(this, "", 17, Vec2(center.x, center.y + 105),
                                 Color3B(170, 210, 240));
   RefreshIpLabel();
 
-  create_button_ = uiutil::MakeButton(this, "创建房间", Vec2(center.x - 160, center.y + 50),
+  // ---- 主机信息（创建房间后可见）----
+  room_info_label_ = uiutil::MakeLabel(this, "", 18, Vec2(center.x, center.y + 148),
+                                       Color3B(220, 220, 160));
+  room_info_label_->setVisible(false);
+  host_ip_label_ = uiutil::MakeLabel(this, "", 17, Vec2(center.x, center.y + 105),
+                                     Color3B(170, 210, 240));
+  host_ip_label_->setVisible(false);
+  copy_ip_button_ = uiutil::MakeButton(this, "复制 IP", Vec2(center.x, center.y + 60),
+                                       [this]() { CopyHostIp(); }, 18);
+  copy_ip_button_->setVisible(false);
+
+  create_button_ = uiutil::MakeButton(this, "创建房间", Vec2(center.x - 110, center.y + 50),
                                       [this]() { OnCreateRoom(); }, 23);
-  join_button_ = uiutil::MakeButton(this, "加入", Vec2(center.x + 160, center.y + 50),
+  join_button_ = uiutil::MakeButton(this, "加入", Vec2(center.x + 110, center.y + 50),
                                     [this]() { JoinRoom(ip_); }, 20);
 
   const auto& characters = core::Characters();
@@ -56,20 +103,20 @@ bool LobbyScene::init() {
     const core::CharacterDef& character = characters[i];
     char_buttons_[i] = uiutil::MakeButton(
         this, "选 " + character.name, Vec2(center.x + (static_cast<float>(i) - 0.5f) * 150.0f,
-                                          center.y - 30),
+                                          center.y - 40),
         [this, character]() { ChooseCharacter(character.id); }, 17);
     char_buttons_[i]->setVisible(false);
   }
 
-  ready_button_ = uiutil::MakeButton(this, "准备", Vec2(center.x, center.y - 100),
+  ready_button_ = uiutil::MakeButton(this, "准备", Vec2(center.x, center.y - 90),
                                      [this]() { OnReady(); }, 23);
   ready_button_->setVisible(false);
 
-  start_button_ = uiutil::MakeButton(this, "开始章节", Vec2(center.x, center.y - 100),
+  start_button_ = uiutil::MakeButton(this, "开始章节", Vec2(center.x, center.y - 90),
                                      [this]() { OnStartBattle(); }, 23);
   start_button_->setVisible(false);
 
-  uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 180), [this]() {
+  uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 170), [this]() {
     net::NetSession::Get().Close();
     Navigate(g_main_menu, "主菜单尚未接入");
   }, 19);
@@ -78,13 +125,20 @@ bool LobbyScene::init() {
   listener->onKeyPressed = [this](EventKeyboard::KeyCode code, Event*) { OnKeyPressed(code); };
   _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
 
+  // 重连状态提示：正在重连 / 已重新连接 / 对手已掉线。
+  addChild(NetStatusOverlay::Create(), 100);
+
+  // 加入前持续浏览局域网房间；失败不影响手动输入 IP。
+  browser_.Start(9529);
+  RefreshRoomList();
+
   scheduleUpdate();
   return true;
 }
 
 void LobbyScene::RefreshIpLabel() {
   if (ip_label_ == nullptr) return;
-  ip_label_->setString("主机 IP：" + ip_ + "（直接按数字/点号修改）");
+  ip_label_->setString("主机 IP：" + ip_ + "（点击左侧房间或直接输入）");
 }
 
 void LobbyScene::SetEntryVisible(bool visible) {
@@ -94,6 +148,94 @@ void LobbyScene::SetEntryVisible(bool visible) {
 
 void LobbyScene::SetCharacterSelectVisible(bool visible) {
   for (auto* button : char_buttons_) button->setVisible(visible);
+}
+
+void LobbyScene::SetRoomListVisible(bool visible) {
+  if (room_list_title_ != nullptr) room_list_title_->setVisible(visible);
+  if (room_menu_ != nullptr) room_menu_->setVisible(visible);
+  if (!visible) {
+    for (auto* button : room_buttons_) {
+      if (button != nullptr) button->setVisible(false);
+    }
+  }
+}
+
+void LobbyScene::RefreshRoomList() {
+  if (room_list_title_ == nullptr) return;
+
+  int count = 0;
+  for (const net::RoomInfo& room : room_infos_) {
+    if (count >= static_cast<int>(room_buttons_.size())) break;
+    if (room.ip == local_ip_) continue;  // 过滤本机自己广播的房间
+    auto* button = room_buttons_[count];
+    if (button == nullptr) continue;
+    room_ips_[count] = room.ip;
+    auto* label = static_cast<Label*>(button->getLabel());
+    if (label != nullptr) {
+      label->setString(room.name + "  " + room.ip + "  " + std::to_string(room.players) + "/" +
+                       std::to_string(room.max_players));
+    }
+    button->setVisible(true);
+    ++count;
+  }
+  for (size_t i = static_cast<size_t>(count); i < room_buttons_.size(); ++i) {
+    if (room_buttons_[i] != nullptr) room_buttons_[i]->setVisible(false);
+  }
+
+  room_list_title_->setString(count > 0 ? "局域网房间（点击选择）" : "局域网房间（搜索中…）");
+}
+
+void LobbyScene::SelectRoom(int index) {
+  if (index < 0 || index >= static_cast<int>(room_ips_.size())) return;
+  const std::string& ip = room_ips_[index];
+  if (ip.empty()) return;
+
+  ip_ = ip;
+  RefreshIpLabel();
+
+  std::string name;
+  for (const net::RoomInfo& room : room_infos_) {
+    if (room.ip == ip) {
+      name = room.name;
+      break;
+    }
+  }
+  status_label_->setString("已选择 " + (name.empty() ? ip : name + "（" + ip + "）") +
+                           "，点击“加入”");
+}
+
+void LobbyScene::UpdateHostLabels() {
+  if (room_info_label_ == nullptr || host_ip_label_ == nullptr) return;
+  const int players = net::NetSession::Get().PeerOnline() ? 2 : 1;
+  room_info_label_->setString("房间：" + room_name_ + "  " + std::to_string(players) + "/2");
+  host_ip_label_->setString("本机 IP：" + local_ip_);
+}
+
+void LobbyScene::CopyHostIp() {
+#ifdef _WIN32
+  if (local_ip_.empty()) return;
+  if (!OpenClipboard(nullptr)) {
+    status_label_->setString("复制失败：无法打开剪贴板");
+    return;
+  }
+  EmptyClipboard();
+  const size_t bytes = local_ip_.size() + 1;
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (handle != nullptr) {
+    void* data = GlobalLock(handle);
+    if (data != nullptr) {
+      std::memcpy(data, local_ip_.c_str(), bytes);
+      GlobalUnlock(handle);
+      SetClipboardData(CF_TEXT, handle);
+    } else {
+      GlobalFree(handle);
+    }
+  }
+  CloseClipboard();
+  status_label_->setString("已复制本机 IP：" + local_ip_);
+#else
+  status_label_->setString("当前平台不支持一键复制，请手动输入 IP");
+#endif
 }
 
 void LobbyScene::OnKeyPressed(EventKeyboard::KeyCode code) {
@@ -141,9 +283,23 @@ void LobbyScene::OnCreateRoom() {
   }
   hosting_ = true;
   SetEntryVisible(false);
-  start_button_->setVisible(true);
+  SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
-  status_label_->setString("房间已创建，请选择角色并等待对手加入……");
+  start_button_->setVisible(true);
+
+  // 客户端输入提示切换为主机信息展示。
+  ip_label_->setVisible(false);
+  room_info_label_->setVisible(true);
+  host_ip_label_->setVisible(true);
+  copy_ip_button_->setVisible(true);
+
+  // 开始广播房间，客户端无需手输 IP 即可发现。
+  broadcaster_.Start(room_name_, net::kPort);
+  broadcast_timer_ = 0.0f;
+  UpdateHostLabels();
+  broadcaster_.Broadcast();
+
+  status_label_->setString("房间已创建并广播中，请选择角色并等待对手加入……");
 }
 
 void LobbyScene::JoinRoom(const std::string& ip) {
@@ -154,9 +310,22 @@ void LobbyScene::JoinRoom(const std::string& ip) {
   }
   joined_ = true;
   SetEntryVisible(false);
+  SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
   ready_button_->setVisible(true);
-  status_label_->setString("已连接，请选择角色后点击准备");
+
+  // 加入后同样显示房间名与人数，方便确认进的是哪个房间。
+  std::string name;
+  for (const net::RoomInfo& room : room_infos_) {
+    if (room.ip == ip) {
+      name = room.name;
+      break;
+    }
+  }
+  room_info_label_->setString("房间：" + (name.empty() ? ip : name) + "  2/2");
+  room_info_label_->setVisible(true);
+
+  status_label_->setString("已连接 " + ip + "，请选择角色后点击准备");
 }
 
 void LobbyScene::OnReady() {
@@ -178,8 +347,25 @@ void LobbyScene::OnStartBattle() {
 }
 
 void LobbyScene::update(float delta) {
-  (void)delta;
   net::NetSession& session = net::NetSession::Get();
+
+  // 客户端：每帧刷新局域网房间列表（主机自身不需要）。
+  if (!hosting_ && !joined_) {
+    browser_.Poll(delta, &room_infos_);
+    RefreshRoomList();
+  }
+
+  // 主机：每秒广播一次房间信息，并同步当前人数。
+  if (hosting_) {
+    broadcaster_.SetPlayers(session.PeerOnline() ? 2 : 1);
+    broadcast_timer_ += delta;
+    if (broadcast_timer_ >= 1.0f) {
+      broadcast_timer_ = 0.0f;
+      broadcaster_.Broadcast();
+    }
+    UpdateHostLabels();
+  }
+
   if (!session.Started()) return;
 
   if (hosting_ && !peer_ready_ && session.PeerOnline()) {

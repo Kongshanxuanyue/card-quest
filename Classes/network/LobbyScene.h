@@ -3,11 +3,13 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "cocos2d.h"
 #include "content/Types.h"
+#include "network/Discovery.h"
 
-// 联机大厅：手动输入 IP、创建/加入房间、选择角色、准备、开始。
+// 联机大厅：局域网房间列表、手动输入 IP、创建/加入房间、选择角色、准备、开始。
 // 地图/主菜单入口由集成层通过 SetNavigation 注入，C 不直接依赖 B/D 的场景类。
 class LobbyScene : public cocos2d::Scene {
  public:
@@ -38,12 +40,36 @@ class LobbyScene : public cocos2d::Scene {
   void Navigate(const SceneFactory& factory, const std::string& fallback);
   void ShowPlaceholder(const std::string& message);
 
+  // 局域网发现相关
+  void RefreshRoomList();
+  void SelectRoom(int index);
+  void SetRoomListVisible(bool visible);
+  void UpdateHostLabels();
+  void CopyHostIp();
+
   bool hosting_ = false;
   bool peer_ready_ = false;
   bool joined_ = false;
   std::string ip_ = "127.0.0.1";
   core::CharacterId host_character_ = core::CharacterId::kWarrior;
   core::CharacterId client_character_ = core::CharacterId::kPoisoner;
+
+  // 房间发现：主机广播，客户端浏览。
+  net::RoomBroadcaster broadcaster_;
+  net::RoomBrowser browser_;
+  std::vector<net::RoomInfo> room_infos_;
+  std::array<cocos2d::MenuItemLabel*, 4> room_buttons_{};
+  std::array<std::string, 4> room_ips_{};
+  cocos2d::Menu* room_menu_ = nullptr;
+  cocos2d::Label* room_list_title_ = nullptr;
+  float broadcast_timer_ = 0.0f;
+
+  // 主机信息：房间名、人数、本机 IP、复制按钮。
+  std::string room_name_;
+  std::string local_ip_;
+  cocos2d::Label* room_info_label_ = nullptr;
+  cocos2d::Label* host_ip_label_ = nullptr;
+  cocos2d::MenuItemLabel* copy_ip_button_ = nullptr;
 
   cocos2d::Label* status_label_ = nullptr;
   cocos2d::Label* ip_label_ = nullptr;

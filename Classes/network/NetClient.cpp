@@ -37,6 +37,7 @@ bool NetClient::Connect(const std::string& ip, int port) {
     return false;
   }
   connected_.store(true);
+  reconnect_attempts_.store(0);
   thread_ = std::thread(&NetClient::Run, this);
   return true;
 }
@@ -58,7 +59,12 @@ void NetClient::Run() {
     }
     std::this_thread::sleep_for(std::chrono::seconds(1));
     if (!running_.load()) break;
-    if (ConnectOnce()) connected_.store(true);
+    if (ConnectOnce()) {
+      connected_.store(true);
+      reconnect_attempts_.store(0);  // 重连成功，计数归零
+    } else {
+      reconnect_attempts_.fetch_add(1);
+    }
   }
 }
 
@@ -100,6 +106,7 @@ void NetClient::Stop() {
   }
   if (thread_.joinable()) thread_.join();
   connected_.store(false);
+  reconnect_attempts_.store(0);
 }
 
 }  // namespace net
