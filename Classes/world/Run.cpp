@@ -359,6 +359,22 @@ bool Run::StartMapPreview(CharacterId id, const TowerMap& layout,
   return true;
 }
 
+std::unique_ptr<Run> Run::CreateTowerPreview() const {
+  if (impl_->players.size() != 1 || impl_->cooperative) return nullptr;
+  std::unique_ptr<Run> preview(new Run());
+  if (!preview->StartMapPreview(impl_->players.front().id, MakeFixedTower())) return nullptr;
+  preview->impl_->players = impl_->players;
+  return preview;
+}
+
+bool Run::AdvancePreview(int index) {
+  if (!impl_->preview || boss_floor() || !CanEnterNode(index)) return false;
+  impl_->visited.push_back(index);
+  impl_->vote_node = -1;
+  ++impl_->floor;
+  return true;
+}
+
 void Run::NewCoopGame(CharacterId host, unsigned seed) {
   impl_->Start(host, seed, true);
 }

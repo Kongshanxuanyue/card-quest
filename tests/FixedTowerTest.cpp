@@ -147,6 +147,33 @@ void CheckLegacyLocks() {
   CHECK(!run.CanEnterNode(0) && run.vote_node() == -1 && run.chosen_node() == -1);
 }
 
+void CheckIndependentPreview() {
+  auto& run = Run::Get();
+  run.NewGame(CharacterId::kWarrior, 12345);
+  run.SetHp(0, 31);
+  const auto before = run.SerializeMap();
+  const auto deck = run.MakeSetups().front().deck;
+  auto preview = run.CreateTowerPreview();
+  CHECK(preview && preview->floor_count() == 15);
+  CHECK(preview->players().front().hp == 31);
+  CHECK(!run.AdvancePreview(0));
+  CHECK(preview->AdvancePreview(1));
+  CHECK(!preview->AdvancePreview(0));  // 节点 1 与下一层节点 3 不连通
+  CHECK(preview->floor() == 1 && preview->arrived_node() == 1);
+  for (int f = 1; f < 14; ++f) {
+    int choice = 0;
+    while (choice < 3 && !preview->CanEnterNode(choice)) ++choice;
+    CHECK(preview->AdvancePreview(choice));
+    CHECK(preview->floor() == f + 1 && preview->visited_node(f) == choice);
+  }
+  CHECK(preview->boss_floor() && !preview->AdvancePreview(0));
+  preview.reset();
+  CHECK(run.SerializeMap() == before && run.MakeSetups().front().deck == deck);
+  CHECK(run.chosen_node() == -1 && run.CanEnterNode(0));
+  run.NewCoopGame(CharacterId::kWarrior, 12345);
+  CHECK(!run.CreateTowerPreview());
+}
+
 void CheckInvalidLayouts(const TowerMap& map) {
   auto& run = Run::Get();
   const auto role = CharacterId::kWarrior;
@@ -189,6 +216,7 @@ int main() {
   CheckPreview(map);
   CheckEveryRoute(map);
   CheckLegacyLocks();
+  CheckIndependentPreview();
   CheckInvalidLayouts(map);
   std::cout << "PASS fixed tower\n";
 }

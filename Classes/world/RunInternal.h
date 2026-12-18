@@ -18,6 +18,7 @@ struct RunPlayer {
   std::string name;
   int hp = 50;
   int max_hp = 50;
+  int coins = 30;
   std::vector<int> deck;
   std::vector<std::string> relics;
 };

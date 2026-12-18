@@ -89,6 +89,9 @@ class Run {
   // 离线预览。传入已走过的节点 ID，停在待选层；失败不替换当前局。
   bool StartMapPreview(CharacterId id, const std::vector<std::vector<MapNode>>& layout,
                        const std::vector<int>& visited_ids = {});
+  // 界面预览使用独立实例，不写入当前冒险或发送联机消息。
+  std::unique_ptr<Run> CreateTowerPreview() const;
+  bool AdvancePreview(int index);
   int floor_count() const;
   const std::vector<std::vector<MapNode>>& map() const;
   const std::vector<RunPlayer>& players() const;
