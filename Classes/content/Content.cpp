@@ -1,6 +1,6 @@
 #include "Content.h"
 
-#include <algorithm>
+#include <set>
 #include <vector>
 
 #include "ContentInternal.h"
@@ -11,8 +11,13 @@
 namespace core {
 namespace {
 
-// 这些条件效果用于图鉴描述，不能只按基础伤害或护盾结算。
-struct ExtraEffects {
+struct CardEntry {
+  CardDef card;
+  CharacterId owner = CharacterId::kWarrior;
+  int starter = 0;
+  bool reward = false;
+
+  // 图鉴中的条件效果。
   int draw_if_poisoned = 0;
   int damage_per_poison = 1;
   int block_per_poison = 0;
@@ -21,32 +26,24 @@ struct ExtraEffects {
   int poison_for_energy = 0;
 };
 
-struct CardEntry {
-  CardDef card;
-  CharacterId owner = CharacterId::kWarrior;
-  int starter = 0;
-  bool reward = false;
-  ExtraEffects rules;
-};
-
-// 起始牌、战后奖励和图鉴标签共用相同的判断，避免拿到无法完整结算的牌。
+// 战斗无法完整结算的牌只进图鉴。
 bool CanPlay(const CardEntry& entry) {
   const auto& card = entry.card;
-  const auto& rules = entry.rules;
-  return !card.strength && !card.vulnerable && !card.energy && !card.retain_block &&
-         !rules.draw_if_poisoned && rules.damage_per_poison == 1 &&
-         !rules.max_poison_for_block && !rules.max_block_for_damage && !rules.poison_for_energy;
+  if (card.strength || card.vulnerable || card.energy || card.retain_block) return false;
+  if (entry.draw_if_poisoned || entry.damage_per_poison != 1) return false;
+  if (entry.max_poison_for_block || entry.max_block_for_damage || entry.poison_for_energy) return false;
+  return true;
 }
 
-// 读可选字段时，缺省就沿用结构体里的默认值。字段存在但类型错误，则让整行校验失败。
-bool ReadOptionalBool(const rapidjson::Value& row, const char* key, bool& value) {
+// 字段缺省时保留默认值，有值时必须校验类型。
+bool ReadBool(const rapidjson::Value& row, const char* key, bool& value) {
   if (!row.HasMember(key)) return true;
   if (!row[key].IsBool()) return false;
   value = row[key].GetBool();
   return true;
 }
 
-bool ReadOptionalInt(const rapidjson::Value& row, const char* key, int minimum, int& value) {
+bool ReadInt(const rapidjson::Value& row, const char* key, int& value, int minimum = 0) {
   if (!row.HasMember(key)) return true;
   const auto& field = row[key];
   if (!field.IsInt() || field.GetInt() < minimum) return false;
@@ -54,80 +51,99 @@ bool ReadOptionalInt(const rapidjson::Value& row, const char* key, int minimum, 
   return true;
 }
 
-// 把 cards.json 读成可查询的卡牌表。一行就是一种牌，任何一行有误时返回空表，以免开局使用残缺的牌组。
+bool ReadEffects(const rapidjson::Value& row, CardEntry& entry) {
+  auto& card = entry.card;
+  if (!ReadInt(row, "damage", card.damage)) return false;
+  if (!ReadInt(row, "hits", card.hits, 1)) return false;
+  if (!ReadInt(row, "block", card.block)) return false;
+  if (!ReadInt(row, "poison", card.poison)) return false;
+  if (!ReadInt(row, "draw", card.draw)) return false;
+  if (!ReadInt(row, "strength", card.strength)) return false;
+  if (!ReadInt(row, "energy", card.energy)) return false;
+  if (!ReadInt(row, "vulnerable", card.vulnerable)) return false;
+  if (!ReadBool(row, "retain_block", card.retain_block)) return false;
+  if (!ReadBool(row, "consume_poison", card.consume_poison)) return false;
+
+  if (!ReadInt(row, "draw_if_poisoned", entry.draw_if_poisoned)) return false;
+  if (!ReadInt(row, "damage_per_poison", entry.damage_per_poison, 1)) return false;
+  if (!ReadInt(row, "block_per_poison", entry.block_per_poison)) return false;
+  if (!ReadInt(row, "max_poison_for_block", entry.max_poison_for_block)) return false;
+  if (!ReadInt(row, "max_block_for_damage", entry.max_block_for_damage)) return false;
+  if (!ReadInt(row, "poison_for_energy", entry.poison_for_energy, 1)) return false;
+  return true;
+}
+
+bool ValidEffects(const CardEntry& entry) {
+  const auto& card = entry.card;
+  // 换盾需要同时填写每层盾值和消耗上限，同一层毒不能重复消耗。
+  const bool poison_shield = entry.block_per_poison > 0;
+  if (poison_shield != (entry.max_poison_for_block > 0)) return false;
+  if (poison_shield && card.consume_poison) return false;
+  if (entry.poison_for_energy && (card.consume_poison || poison_shield)) return false;
+  if (entry.damage_per_poison != 1 && !card.consume_poison) return false;
+
+  // 至少有一个基础效果。
+  if (card.damage || card.block || card.poison || card.draw) return true;
+  if (card.strength || card.energy || card.vulnerable) return true;
+  return card.retain_block || card.consume_poison;
+}
+
+bool ReadCard(const rapidjson::Value& row, CardEntry& entry) {
+  if (!row.IsObject()) return false;
+  auto& card = entry.card;
+  if (!row.HasMember("id") || !ReadInt(row, "id", card.id, 1)) return false;
+  if (!row.HasMember("cost") || !ReadInt(row, "cost", card.cost)) return false;
+  if (!row.HasMember("name") || !row["name"].IsString()) return false;
+  card.name = row["name"].GetString();
+  if (card.name.empty()) return false;
+
+  if (!row.HasMember("type") || !row["type"].IsString()) return false;
+  const std::string type = row["type"].GetString();
+  if (type == "attack") card.type = CardType::kAttack;
+  else if (type == "skill") card.type = CardType::kSkill;
+  else return false;
+
+  if (row.HasMember("owner")) {
+    if (!row["owner"].IsString()) return false;
+    const std::string owner = row["owner"].GetString();
+    if (owner == "herbalist") entry.owner = CharacterId::kPoisoner;
+    else if (owner != "warden") return false;
+  }
+
+  if (!ReadInt(row, "starter", entry.starter)) return false;
+  if (!ReadBool(row, "reward", entry.reward)) return false;
+  return ReadEffects(row, entry) && ValidEffects(entry);
+}
+
 std::vector<CardEntry> LoadCards() {
   auto files = cocos2d::FileUtils::getInstance();
-  if (!files->isFileExist("cards/cards.json")) {
-    CCLOG("Missing card data: cards/cards.json");
+  const char* path = "cards/cards.json";
+  if (!files->isFileExist(path)) {
+    CCLOG("Missing card data: %s", path);
     return {};
   }
-  const auto text = files->getStringFromFile("cards/cards.json");
   rapidjson::Document doc;
-  doc.Parse(text.c_str());
+  doc.Parse(files->getStringFromFile(path).c_str());
   if (doc.HasParseError() || !doc.IsArray()) {
-    CCLOG("Invalid card data: cards/cards.json");
+    CCLOG("Invalid card data: %s", path);
     return {};
   }
 
   std::vector<CardEntry> cards;
+  std::set<int> ids;
   for (const auto& row : doc.GetArray()) {
     CardEntry entry;
-    auto& card = entry.card;
-    if (!row.IsObject() || !row.HasMember("id") || !row["id"].IsInt() ||
-        row["id"].GetInt() <= 0 || !row.HasMember("name") || !row["name"].IsString() ||
-        !row.HasMember("type") || !row["type"].IsString() ||
-        !row.HasMember("cost") || !row["cost"].IsInt() || row["cost"].GetInt() < 0 ||
-        !ReadOptionalInt(row, "damage", 0, card.damage) ||
-        !ReadOptionalInt(row, "hits", 1, card.hits) ||
-        !ReadOptionalInt(row, "block", 0, card.block) ||
-        !ReadOptionalInt(row, "poison", 0, card.poison) ||
-        !ReadOptionalInt(row, "strength", 0, card.strength) ||
-        !ReadOptionalInt(row, "draw", 0, card.draw) ||
-        !ReadOptionalInt(row, "energy", 0, card.energy) ||
-        !ReadOptionalInt(row, "vulnerable", 0, card.vulnerable) ||
-        !ReadOptionalInt(row, "starter", 0, entry.starter) ||
-        !ReadOptionalBool(row, "reward", entry.reward) ||
-        !ReadOptionalInt(row, "draw_if_poisoned", 0, entry.rules.draw_if_poisoned) ||
-        !ReadOptionalInt(row, "damage_per_poison", 1, entry.rules.damage_per_poison) ||
-        !ReadOptionalInt(row, "block_per_poison", 0, entry.rules.block_per_poison) ||
-        !ReadOptionalInt(row, "max_poison_for_block", 0, entry.rules.max_poison_for_block) ||
-        !ReadOptionalInt(row, "max_block_for_damage", 0, entry.rules.max_block_for_damage) ||
-        !ReadOptionalInt(row, "poison_for_energy", 1, entry.rules.poison_for_energy) ||
-        !ReadOptionalBool(row, "retain_block", card.retain_block) ||
-        !ReadOptionalBool(row, "consume_poison", card.consume_poison)) {
-      CCLOG("Invalid card record in cards/cards.json");
+    if (!ReadCard(row, entry) || ids.count(entry.card.id)) {
+      CCLOG("Invalid or duplicate card at row %d", static_cast<int>(cards.size()) + 1);
       return {};
     }
-    card.id = row["id"].GetInt();
-    card.name = row["name"].GetString();
-    const std::string type = row["type"].GetString();
-    if (row.HasMember("owner")) {
-      if (!row["owner"].IsString()) return {};
-      const std::string owner = row["owner"].GetString();
-      if (owner == "herbalist") entry.owner = CharacterId::kPoisoner;
-      else if (owner != "warden") return {};
-    }
-    // 同一编号只能对应一种牌，否则按编号查询时，卡图、名称和效果可能对不上。
-    if (card.name.empty() || (type != "attack" && type != "skill") ||
-        ((entry.rules.block_per_poison > 0) != (entry.rules.max_poison_for_block > 0)) ||
-        (card.consume_poison && entry.rules.block_per_poison > 0) ||
-        (entry.rules.poison_for_energy > 0 && (card.consume_poison || entry.rules.block_per_poison > 0)) ||
-        (entry.rules.damage_per_poison != 1 && !card.consume_poison) ||
-        !(card.damage || card.block || card.poison || card.draw || card.strength ||
-          card.energy || card.vulnerable || card.retain_block || card.consume_poison) ||
-        std::any_of(cards.begin(), cards.end(),
-        [&card](const CardEntry& other) { return other.card.id == card.id; })) {
-      CCLOG("Unsupported card, empty effect or duplicate card ID: %d", card.id);
-      return {};
-    }
-    card.type = type == "attack" ? CardType::kAttack : CardType::kSkill;
-    card.cost = row["cost"].GetInt();
+    ids.insert(entry.card.id);
     cards.push_back(entry);
   }
   return cards;
 }
 
-// 第一次查询时读入并保存卡牌表，后续菜单和战斗都引用这份数据。
+// 首次查询时加载，菜单和战斗共用同一份表。
 const std::vector<CardEntry>& Entries() {
   static const auto cards = LoadCards();
   return cards;
@@ -140,6 +156,14 @@ const CardEntry* FindEntry(int id) {
   return nullptr;
 }
 
+CharacterDef BuildCharacter(CharacterId id, const std::string& name) {
+  CharacterDef role{id, name};
+  for (const auto& entry : Entries()) {
+    if (entry.owner != id || !CanPlay(entry)) continue;
+    for (int i = 0; i < entry.starter; ++i) role.deck.push_back(entry.card.id);
+  }
+  return role;
+}
 }  // 匿名命名空间
 
 const CardDef& GetCard(int id) {
@@ -173,6 +197,16 @@ std::vector<int> RewardCardIds(CharacterId id) {
   return ids;
 }
 
+// 图鉴直接读取卡表中的初始份数和奖励标记。
+std::string CardSourceText(int id) {
+  const auto* entry = FindEntry(id);
+  if (!entry || !CanPlay(*entry)) return "仅图鉴";
+  if (entry->starter == 0) return entry->reward ? "战后奖励" : "仅图鉴";
+  auto text = "初始 × " + std::to_string(entry->starter);
+  if (entry->reward) text += "  ·  奖励";
+  return text;
+}
+
 std::string RewardDirectionText(int id) {
   const auto& card = GetCard(id);
   if (card.hits > 1) return "连击";
@@ -184,22 +218,13 @@ std::string RewardDirectionText(int id) {
 }
 
 const std::vector<CharacterDef>& Characters() {
-  static const auto characters = [] {
-    std::vector<CharacterDef> result{{CharacterId::kWarrior, "守钟人"}, {CharacterId::kPoisoner, "雾药师"}};
-    for (auto& character : result) {
-      for (const auto& entry : Entries()) {
-        if (entry.owner == character.id && entry.starter && CanPlay(entry)) {
-          character.deck.insert(character.deck.end(), entry.starter, entry.card.id);
-        }
-      }
-    }
-    return result;
-  }();
-  return characters;
+  static const std::vector<CharacterDef> roles = {
+      BuildCharacter(CharacterId::kWarrior, "守钟人"),
+      BuildCharacter(CharacterId::kPoisoner, "雾药师")};
+  return roles;
 }
 
 const std::vector<RelicDef>& AllRelics() {
-  constexpr int kBraceThreshold = 5;
   using T = RelicTrigger;
   using E = RelicEffect;
   // 末列限制角色，省略时两个角色都能拿到。
@@ -208,25 +233,30 @@ const std::vector<RelicDef>& AllRelics() {
       {"herb_pouch", "百草囊", T::kBattleStart, E::kDrawStart, 1, "开战时多抽 1 张牌。"},
       {"tuning_key", "调钟钥", T::kBattleStart, E::kStrengthStart, 1, "开战时获得 1 点力量。", 0},
       {"wrist_wrap", "腕绳", T::kTurnEnd, E::kBlockTurnEnd, 2, "回合结束时获得 2 点护盾。"},
-      {"brace", "撑钟架", T::kTurnEnd, E::kStrengthIfBlock, 1, "回合末至少有 " + std::to_string(kBraceThreshold) + " 盾时，获得 1 点力量。", 0},
+      {"brace", "撑钟架", T::kTurnEnd, E::kStrengthIfBlock, 1, "回合末至少有 5 盾时，获得 1 点力量。", 0},
       {"dew_cup", "露盏", T::kTurnEnd, E::kHealTurnEnd, 1, "回合结束时回复 1 点生命。"},
       {"dropper", "滴管", T::kCardPlayed, E::kPoisonBonus, 1, "打出施毒牌时额外施加 1 层中毒。", 1},
       {"mending_kit", "行医匣", T::kBattleEnd, E::kHealAfterBattle, 3, "战斗胜利后回复 3 点生命。"}};
   return relics;
 }
 
-// Run 按角色从此表抽取遗物。触发时机和效果要同时匹配战斗中的处理分支。
+// 图鉴和掉落共用这条规则，触发时机和效果要同时匹配。
+bool IsDropRelic(const RelicDef& relic) {
+  if (relic.trigger == RelicTrigger::kBattleStart) return relic.effect == RelicEffect::kDrawStart;
+  if (relic.trigger == RelicTrigger::kCardPlayed) return relic.effect == RelicEffect::kPoisonBonus;
+  return false;
+}
+
+static std::vector<RelicDef> BuildDrops() {
+  std::vector<RelicDef> drops;
+  for (const auto& relic : AllRelics()) {
+    if (IsDropRelic(relic)) drops.push_back(relic);
+  }
+  return drops;
+}
+
 const std::vector<RelicDef>& Relics() {
-  static const auto drops = [] {
-    std::vector<RelicDef> result;
-    for (const auto& relic : AllRelics()) {
-      if ((relic.trigger == RelicTrigger::kBattleStart && relic.effect == RelicEffect::kDrawStart) ||
-          (relic.trigger == RelicTrigger::kCardPlayed && relic.effect == RelicEffect::kPoisonBonus)) {
-        result.push_back(relic);
-      }
-    }
-    return result;
-  }();
+  static const auto drops = BuildDrops();
   return drops;
 }
 
@@ -263,15 +293,14 @@ std::string CardEffectText(const CardDef& card) {
   if (card.vulnerable > 0) text += "施加 " + std::to_string(card.vulnerable) + " 层易伤。";
   if (card.strength > 0) text += "力量 +" + std::to_string(card.strength) + "，每击增伤。";
   if (card.retain_block) text += "下回合保留剩余护盾。";
-  const auto& rules = entry->rules;
-  if (rules.max_block_for_damage) text += "花至多" + std::to_string(rules.max_block_for_damage) +
+  if (entry->max_block_for_damage) text += "花至多" + std::to_string(entry->max_block_for_damage) +
       " 盾，每盾追加 2 点伤害。";
-  if (rules.poison_for_energy) text += "满" + std::to_string(rules.poison_for_energy) + "毒时，扣" +
-      std::to_string(rules.poison_for_energy) + "毒返1能量。";
-  if (rules.draw_if_poisoned) text += "原有毒则抽" + std::to_string(rules.draw_if_poisoned) + "张。";
-  if (card.consume_poison) text += "耗尽毒层，每层追加 " + std::to_string(rules.damage_per_poison) + " 点伤害。";
-  if (rules.block_per_poison) text += "花至多" + std::to_string(rules.max_poison_for_block) +
-      "毒，每层再得" + std::to_string(rules.block_per_poison) + "盾。";
+  if (entry->poison_for_energy) text += "满" + std::to_string(entry->poison_for_energy) + "毒时，扣" +
+      std::to_string(entry->poison_for_energy) + "毒返1能量。";
+  if (entry->draw_if_poisoned) text += "原有毒则抽" + std::to_string(entry->draw_if_poisoned) + "张。";
+  if (card.consume_poison) text += "耗尽毒层，每层追加 " + std::to_string(entry->damage_per_poison) + " 点伤害。";
+  if (entry->block_per_poison) text += "花至多" + std::to_string(entry->max_poison_for_block) +
+      "毒，每层再得" + std::to_string(entry->block_per_poison) + "盾。";
   return text;
 }
 

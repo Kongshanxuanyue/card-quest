@@ -13,7 +13,9 @@ struct RelicDef;
 std::vector<int> CharacterCardIds(CharacterId role);
 bool IsPlayableCard(int id);
 const std::vector<RelicDef>& AllRelics();
+bool IsDropRelic(const RelicDef& relic);
 std::string CardArtPath(int id);
 std::string CardEffectText(const CardDef& card);
+std::string CardSourceText(int id);
 std::string RewardDirectionText(int id);
 }  // core 命名空间
