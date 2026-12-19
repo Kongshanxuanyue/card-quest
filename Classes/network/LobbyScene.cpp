@@ -8,6 +8,7 @@
 #include "framework/SceneUtil.h"
 #include "network/NetSession.h"
 #include "network/NetStatusOverlay.h"
+#include "network/Protocol.h"
 #include "world/Run.h"
 
 #ifdef _WIN32
@@ -47,6 +48,9 @@ bool LobbyScene::init() {
   const size_t dot = tail.find_last_of('.');
   if (dot != std::string::npos) tail = tail.substr(dot + 1);
   room_name_ = "房主" + tail + "的房间";
+
+  // 协议文档自动生成：消息表有变化时重新写盘，避免文档过期。
+  net::WriteProtocolMarkdown(FileUtils::getInstance()->getWritablePath() + "protocol.md");
 
   uiutil::MakeLabel(this, "联机对战（局域网）", 32, Vec2(center.x, center.y + 250));
   uiutil::MakeLabel(this, "主机创建房间自动广播；另一台电脑从房间列表选择，或手动输入 IP 后加入", 13,
@@ -126,7 +130,7 @@ bool LobbyScene::init() {
   _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
 
   // 重连状态提示：正在重连 / 已重新连接 / 对手已掉线。
-  addChild(NetStatusOverlay::Create(), 100);
+  addChild(NetStatusOverlay::create(), 100);
 
   // 加入前持续浏览局域网房间；失败不影响手动输入 IP。
   browser_.Start(9529);
@@ -277,8 +281,13 @@ void LobbyScene::ChooseCharacter(core::CharacterId id) {
 }
 
 void LobbyScene::OnCreateRoom() {
-  if (!net::NetSession::Get().StartHost(net::kPort)) {
-    status_label_->setString("创建房间失败，端口可能被占用");
+  net::NetSession& session = net::NetSession::Get();
+  if (!session.StartHost(net::kPort)) {
+    if (session.LastStartPortInUse()) {
+      status_label_->setString("端口 9527 已被占用：请关闭占用该端口的程序，或换端口后重试");
+    } else {
+      status_label_->setString("创建房间失败，请检查网络后重试");
+    }
     return;
   }
   hosting_ = true;

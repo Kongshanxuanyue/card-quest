@@ -26,6 +26,8 @@ class NetSession {
   bool StartHost(int port);
   bool Join(const std::string& ip, int port);
   bool PeerOnline() const;
+  // 上次 StartHost 是否因端口被占用而失败，供大厅给出具体提示。
+  bool LastStartPortInUse() const;
 
   // ---- 跨模块：A/B/C/D 都会用 ----
 

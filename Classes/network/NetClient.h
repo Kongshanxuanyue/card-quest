@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -19,6 +20,10 @@ class NetClient {
   bool IsConnected() const { return connected_.load(); }
   // 断线后已经尝试重连的次数，供“正在重连”提示使用。
   int ReconnectAttempts() const { return reconnect_attempts_.load(); }
+  // 最近一次收到对端数据的单调时钟毫秒数，用于心跳超时判断。
+  std::int64_t LastReceiveMs() const { return last_rx_ms_.load(); }
+  // 心跳超时：主动断开当前连接，交给重连循环重新连主机。
+  void ForceReconnect();
 
   void SendLine(const std::string& line);
   bool PollLine(std::string* line);
@@ -41,6 +46,7 @@ class NetClient {
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
   std::atomic<int> reconnect_attempts_{0};
+  std::atomic<std::int64_t> last_rx_ms_{0};
 };
 
 }  // namespace net

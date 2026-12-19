@@ -23,6 +23,7 @@ bool NetClient::ConnectOnce() {
     socket_ = INVALID_SOCKET;
     return false;
   }
+  last_rx_ms_.store(NowMillis());
   return true;
 }
 
@@ -31,6 +32,16 @@ bool NetClient::Connect(const std::string& ip, int port) {
   Stop();
   ip_ = ip;
   port_ = port;
+
+  // 心跳：接收线程就地回复 PONG，并吞掉 PING/PONG，避免它们进入业务队列。
+  inbox_.SetFilter([this](const std::string& line) {
+    if (line == "PING") {
+      SendLine("PONG");
+      return true;
+    }
+    return line == "PONG";
+  });
+
   running_.store(true);
   if (!ConnectOnce()) {
     running_.store(false);
@@ -38,6 +49,7 @@ bool NetClient::Connect(const std::string& ip, int port) {
   }
   connected_.store(true);
   reconnect_attempts_.store(0);
+  last_rx_ms_.store(NowMillis());
   thread_ = std::thread(&NetClient::Run, this);
   return true;
 }
@@ -62,6 +74,7 @@ void NetClient::Run() {
     if (ConnectOnce()) {
       connected_.store(true);
       reconnect_attempts_.store(0);  // 重连成功，计数归零
+      last_rx_ms_.store(NowMillis());
     } else {
       reconnect_attempts_.fetch_add(1);
     }
@@ -73,6 +86,8 @@ void NetClient::RecvLoop() {
   while (running_.load()) {
     int received = recv(socket_, data, sizeof(data), 0);
     if (received <= 0) break;
+    // 任何字节都算“主机还活着”，心跳超时据此判断。
+    last_rx_ms_.store(NowMillis());
     inbox_.Push(data, received);
   }
 }
@@ -85,6 +100,14 @@ void NetClient::SendLine(const std::string& line) {
 }
 
 bool NetClient::PollLine(std::string* line) { return inbox_.Poll(line); }
+
+// 心跳超时：只 shutdown，不关闭套接字，交给重连循环处理。
+void NetClient::ForceReconnect() {
+  std::lock_guard<std::mutex> lock(send_mutex_);
+  if (socket_ != INVALID_SOCKET) {
+    shutdown(socket_, CARDQUEST_SHUT_RDWR);
+  }
+}
 
 // [C集成-01] C（刘建韬）：不消费队列，只查看下一条。
 bool NetClient::PeekLine(std::string* line) { return inbox_.Peek(line); }
@@ -107,6 +130,7 @@ void NetClient::Stop() {
   if (thread_.joinable()) thread_.join();
   connected_.store(false);
   reconnect_attempts_.store(0);
+  last_rx_ms_.store(0);
 }
 
 }  // namespace net
