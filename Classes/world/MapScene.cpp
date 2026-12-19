@@ -6,6 +6,7 @@
 #include "MapSceneInternal.h"
 #include "RunInternal.h"
 #include "MapSymbols.h"
+#include "ShopScene.h"
 #include "framework/GamePalette.h"
 #include "framework/RewardScene.h"
 #include "framework/SceneUtil.h"
@@ -147,6 +148,21 @@ void MapSceneBase::Select(int index) {
 
 void MapSceneBase::Activate(int index) {
   if (leaving_ || index < 0 || !DisplayRun().CanEnterNode(index)) return;
+  auto& run = preview_ ? *preview_ : Run::Get();
+  if (!client_ && run.players().size() == 1 &&
+      run.map()[run.floor()][index].type == room::kShop) {
+    auto shop = ShopScene::create();
+    if (!shop) return;
+    run.ChooseNode(index);
+    if (!run.shop(run.room_ticket())) return;
+    leaving_ = true;
+    shop->Setup(run, !!preview_, [this] {
+      leaving_ = false;
+      Render();
+    });
+    Director::getInstance()->pushScene(shop);
+    return;
+  }
   if (!preview_) {
     Select(index);
     return;
@@ -228,7 +244,16 @@ void MapSceneBase::Hover(Vec2 point) {
       !available ? (f > run.floor() ? "后续楼层" : "不可达") :
       preview_ ? (run.boss_floor() ? "重新预览" : "点击试走") :
       client_ ? "点击推荐" : "点击进入";
-  hint_->setString(std::string(symbol.label) + " · " + status);
+  std::string hint = std::string(symbol.label) + " · " + status;
+  if (available && !run.players().empty() && (!preview_ || type == room::kElite)) {
+    const auto payout = PreviewPayout(run.players().front(), type);
+    if (payout.coins > 0) {
+      hint += preview_ ? "\n预计 +" : "\n胜利 +";
+      hint += std::to_string(payout.coins) + " 铜钱";
+      if (type == room::kElite) hint += payout.relic_ids.empty() ? "（替代）" : " 和遗物";
+    }
+  }
+  hint_->setString(hint);
   // 推荐旗在节点右侧，悬停时避开它和相邻节点的推荐文字。
   const bool voted = available && run.vote_node() == i;
   const bool voteOnLeft = f == run.floor() && run.vote_node() == i - 1 && i > 0;
@@ -334,7 +359,7 @@ void MapSceneBase::Render() {
     const auto& player = players.front();
     Text(root, player.name + "   HP " + std::to_string(player.hp) + "/" +
          std::to_string(player.max_hp), 20, {282, 595}, kMint);
-    Text(root, "铜钱 " + std::to_string(player.coins), 19, {451, 595}, kGold);
+    Text(root, (preview_ ? "试用 " : "铜钱 ") + std::to_string(player.coins), 19, {451, 595}, kGold);
     Text(root, "遗物 " + std::to_string(player.relics.size()), 19, {559, 595}, kLight);
     uiutil::MakePanelButton(root, "牌组  " + std::to_string(player.deck.size()),
         {694, 595}, 130, palette::kSecondary, [this] {
@@ -359,7 +384,7 @@ void MapSceneBase::Render() {
       const float x = 360.f + i * 375.f;
       Text(root, player.name + "   HP " + std::to_string(player.hp) + "/" +
            std::to_string(player.max_hp), 20, {x, 612}, kMint);
-      Text(root, "铜钱 " + std::to_string(player.coins) + "    牌组 " +
+      Text(root, (preview_ ? "试用 " : "铜钱 ") + std::to_string(player.coins) + "    牌组 " +
            std::to_string(player.deck.size()) + "    遗物 " +
            std::to_string(player.relics.size()), 17, {x, 578}, kMuted);
     }
@@ -384,8 +409,18 @@ void MapSceneBase::Render() {
     Text(board_, "第 " + std::to_string(f + 1) + " 层", 19, {72, y}, current ? kMint : kMuted);
     for (int i = 0; i < static_cast<int>(map[f].size()); ++i) {
       const bool active = current && run.CanEnterNode(i);
-      DrawStop(board_, Position(map, f, i), map[f][i].type, active, run.visited_node(f) == i,
+      const auto pos = Position(map, f, i);
+      DrawStop(board_, pos, map[f][i].type, active, run.visited_node(f) == i,
                active && run.vote_node() == i, client_);
+      if (active && solo && map[f][i].type == room::kElite) {
+        const auto payout = PreviewPayout(players.front(), room::kElite);
+        if (payout.relic_ids.empty()) {
+          const auto message = std::string("遗物已齐 · 共 ") + std::to_string(payout.coins) + " 铜钱";
+          auto badge = Text(board_, message, 15, {pos.x, pos.y - 38}, kGold);
+          badge->enableOutline(Color4B(7, 17, 26, 255), 2);
+          badge->setLocalZOrder(5);
+        }
+      }
     }
   }
 

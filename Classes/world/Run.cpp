@@ -10,6 +10,7 @@
 
 #include "RunInternal.h"
 #include "NodeProtocol.h"
+#include "Shop.h"
 #include "content/Content.h"
 
 namespace core {
@@ -260,6 +261,25 @@ bool AreMapNodesConnected(const std::vector<std::vector<MapNode>>& map,
   return std::find(edges.begin(), edges.end(), target->node_id) != edges.end();
 }
 
+BattlePayout PreviewPayout(const RunPlayer& player, NodeType type) {
+  BattlePayout payout;
+  if (type == NodeType::kBattle) payout.coins = kBattleCoins;
+  if (type != room::kElite) return payout;
+
+  payout.coins = kEliteCoins;
+  // Relics() 只返回已接入战斗的遗物，排除其他职业和本人已持有的物品。
+  for (const auto& relic : Relics()) {
+    if (relic.id.empty() || (relic.owner != kRelicUniversal &&
+        relic.owner != static_cast<int>(player.id))) continue;
+    if (std::find(player.relics.begin(), player.relics.end(), relic.id) ==
+        player.relics.end()) {
+      payout.relic_ids.push_back(relic.id);
+    }
+  }
+  if (payout.relic_ids.empty()) payout.coins += kRelicReplacementCoins;
+  return payout;
+}
+
 struct Run::Impl {
   unsigned seed = 0;
   unsigned last_seed = 0;
@@ -269,15 +289,35 @@ struct Run::Impl {
   int vote_node = -1;
   bool cooperative = false;
   bool chapter_finished = false;
+  unsigned boss_hp_seats = 0;
   bool received_reward = false;
   bool preview = false;
+  bool tower = false;
+  ShopStock shop;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
   std::vector<std::vector<int>> reward_cards;
   std::vector<LootDrop> loot;
 
   bool CanRollRewards() const {
-    return !preview && chosen_node >= 0 && players.size() == (cooperative ? 2u : 1u);
+    if (preview || chapter_finished || chosen_node < 0 ||
+        players.size() != (cooperative ? 2u : 1u)) return false;
+    const auto type = map[floor][chosen_node].type;
+    return type == NodeType::kBattle || type == room::kElite;
+  }
+
+  // 调用前已验证选中节点和结算条件。战败不计入走过的路线。
+  void ResolveNode(bool cleared) {
+    if (cleared) visited.push_back(chosen_node);
+    shop = {};
+    chosen_node = vote_node = -1;
+    reward_cards.clear();
+    loot.clear();
+    if (!cleared || floor + 1 == static_cast<int>(map.size())) {
+      chapter_finished = true;
+    } else {
+      ++floor;
+    }
   }
 
   bool RewardsPending() const {
@@ -334,6 +374,15 @@ void Run::NewGame(CharacterId id, unsigned seed) {
   impl_->Start(id, seed, false);
 }
 
+void Run::StartTowerRun(CharacterId id, unsigned seed) {
+  Impl next;
+  next.tower = true;
+  next.seed = next.last_seed = seed ? seed : std::max(1u, std::random_device{}());
+  next.map = MakeFixedTower();
+  next.players.push_back(MakeRunPlayer(id));
+  *impl_ = std::move(next);
+}
+
 bool Run::StartMapPreview(CharacterId id, const TowerMap& layout,
                           const std::vector<int>& visited_ids) {
   if (visited_ids.size() >= layout.size() || !ValidateTower(layout)) return false;
@@ -364,6 +413,10 @@ std::unique_ptr<Run> Run::CreateTowerPreview() const {
   std::unique_ptr<Run> preview(new Run());
   if (!preview->StartMapPreview(impl_->players.front().id, MakeFixedTower())) return nullptr;
   preview->impl_->players = impl_->players;
+  preview->impl_->seed = seed();
+  // 试用钱包只存在于预览副本，足够体验一次买牌、遗物和删牌。
+  preview->impl_->players.front().coins = 180;
+  preview->impl_->players.front().shop_removals = 0;
   return preview;
 }
 
@@ -428,6 +481,19 @@ void Run::SetHp(int player_index, int hp) {
 
   auto& player = impl_->players[static_cast<std::size_t>(player_index)];
   player.hp = std::max(0, std::min(hp, player.max_hp));
+  // 战斗场景在结束时回写生命。非战斗房间的扣血、治疗不触发战斗结算。
+  if (impl_->preview || chosen_node() < 0 || CurrentEnemy().enemy_id.empty()) return;
+  const bool defeated = std::none_of(impl_->players.begin(), impl_->players.end(),
+                                     [](const RunPlayer& p) { return p.hp > 0; });
+  if (defeated) {
+    impl_->ResolveNode(false);
+  } else if (boss_floor()) {
+    // 双人按席位回写，等两份结果齐全后再判胜，重复写同一席位不计数。
+    impl_->boss_hp_seats |= 1u << player_index;
+    if (impl_->boss_hp_seats == (impl_->cooperative ? 3u : 1u)) {
+      impl_->ResolveNode(true);
+    }
+  }
 }
 
 std::vector<PlayerSetup> Run::MakeSetups() const {
@@ -457,6 +523,8 @@ std::vector<std::vector<int>> Run::RollReward() {
     }
     rewards.push_back(std::move(cards));
   }
+  // 选牌页与战斗场景可能按不同顺序请求奖励，统一由 RollLoot 的缓存防重。
+  RollLoot();
   impl_->reward_cards = std::move(rewards);
   return impl_->reward_cards;
 }
@@ -472,20 +540,15 @@ std::vector<LootDrop> Run::RollLoot() {
   std::mt19937 random(seeds);
   std::vector<LootDrop> drops;
   drops.reserve(impl_->players.size());
+  std::vector<int> coins;
+  coins.reserve(impl_->players.size());
   for (auto& player : impl_->players) {
-    std::vector<const RelicDef*> candidates;
-    for (const auto& relic : Relics()) {
-      if (!relic.id.empty() &&
-          (relic.owner == kRelicUniversal ||
-           relic.owner == static_cast<int>(player.id))) {
-        candidates.push_back(&relic);
-      }
-    }
-
+    const auto payout = PreviewPayout(player, current_node_type());
+    coins.push_back(payout.coins);
     std::string id;
-    if (!candidates.empty()) {
-      std::uniform_int_distribution<std::size_t> pick(0, candidates.size() - 1);
-      id = candidates[pick(random)]->id;
+    if (!payout.relic_ids.empty()) {
+      std::uniform_int_distribution<std::size_t> pick(0, payout.relic_ids.size() - 1);
+      id = payout.relic_ids[pick(random)];
       player.relics.reserve(player.relics.size() + 1);
     }
     drops.push_back({std::move(id)});
@@ -493,6 +556,7 @@ std::vector<LootDrop> Run::RollLoot() {
   // 先准备界面用的副本，确保所有遗物就绪后再发给玩家。
   auto loot = drops;
   for (std::size_t i = 0; i < drops.size(); ++i) {
+    impl_->players[i].coins += coins[i];
     if (!drops[i].relic.empty()) {
       impl_->players[i].relics.push_back(std::move(drops[i].relic));
     }
@@ -535,7 +599,7 @@ std::string Run::SerializeReward() const {
 }
 
 bool Run::ApplyReward(const std::string& line) {
-  if (impl_->preview) return false;
+  if (impl_->preview || impl_->tower || boss_floor()) return false;
   const auto fields = SplitFields(line, '|');
   const std::size_t seats = impl_->cooperative ? 2u : 1u;
   if (fields.size() != 9 || fields[0] != "REWARD" || impl_->chapter_finished ||
@@ -572,6 +636,8 @@ bool Run::ApplyReward(const std::string& line) {
       pool.erase(it);
     }
 
+    // V1 只有普通战和终局首领，以已完成的普通战数恢复余额，重发不累加。
+    player.coins = kStartingCoins + (floor() + 1) * kBattleCoins;
     // 仅替换本轮追加的遗物，保留之前楼层获得的同名遗物。
     if (i < impl_->loot.size() && !impl_->loot[i].relic.empty()) {
       player.relics.pop_back();
@@ -596,7 +662,7 @@ bool Run::ApplyReward(const std::string& line) {
 }
 
 void Run::TakeReward(int host_index, int client_index) {
-  if (impl_->received_reward || impl_->reward_cards.empty()) {
+  if (impl_->received_reward || impl_->reward_cards.empty() || !impl_->CanRollRewards()) {
     return;
   }
 
@@ -624,17 +690,38 @@ void Run::TakeReward(int host_index, int client_index) {
     }
   }
 
-  impl_->visited.push_back(impl_->chosen_node);
-  impl_->chosen_node = -1;
-  impl_->vote_node = -1;
-  impl_->reward_cards.clear();
-  impl_->loot.clear();
-  if (boss_floor()) {
-    impl_->chapter_finished = true;
-  } else {
-    ++impl_->floor;
-  }
+  impl_->ResolveNode(true);
 }
+
+bool Run::chapter_finished() const { return impl_->chapter_finished; }
+
+Run::RoomTicket Run::room_ticket() const {
+  return (impl_->tower || impl_->preview) && chosen_node() >= 0 ? sequence_ : 0;
+}
+
+bool Run::CompleteRoom(NodeType expected, RoomTicket ticket) {
+  if (!ticket || ticket != room_ticket() || current_node_type() != expected ||
+      impl_->chapter_finished || impl_->RewardsPending()) return false;
+  impl_->ResolveNode(true);
+  return true;
+}
+
+const ShopStock* Run::shop(RoomTicket ticket) const {
+  return ticket && ticket == room_ticket() && current_node_type() == room::kShop
+      ? &impl_->shop : nullptr;
+}
+
+bool Run::BuyShopItem(RoomTicket ticket, int index) {
+  return shop(ticket) && impl_->shop.Buy(impl_->players.front(), index);
+}
+
+bool Run::RemoveShopCard(RoomTicket ticket, int index) {
+  return shop(ticket) && impl_->shop.Remove(impl_->players.front(), index);
+}
+
+bool Run::LeaveShop(RoomTicket ticket) { return CompleteRoom(room::kShop, ticket); }
+bool Run::CompleteEvent(RoomTicket ticket) { return CompleteRoom(room::kEvent, ticket); }
+bool Run::ConfirmRest(RoomTicket ticket) { return CompleteRoom(room::kRest, ticket); }
 
 int Run::chosen_node() const { return impl_->chosen_node; }
 
@@ -654,9 +741,33 @@ bool Run::CanEnterNode(int index) const {
 }
 
 void Run::ChooseNode(int index) {
-  if (CanEnterNode(index)) {
-    impl_->chosen_node = index;
+  if (!CanEnterNode(index)) return;
+  auto& node = impl_->map[floor()][index];
+  const auto* route = node_protocol::FindRoute(node.type);
+  if (!route) return;
+  if (!impl_->preview && route->scene == node_protocol::Scene::kBattle) {
+    if (impl_->tower && node.enemy_id.empty()) {
+      // 只回看已结算的同类房间。预览、失败重试及其他房间不占用历史。
+      std::vector<std::string> recent;
+      for (int f = floor() - 1; f >= 0 && recent.size() < 2; --f) {
+        const auto& past = impl_->map[f][impl_->visited[f]];
+        if (past.type == node.type) recent.insert(recent.begin(), past.enemy_id);
+      }
+      const auto pool = TowerEnemyPool(floor() + 1, node.type, recent);
+      if (pool.empty()) return;
+      std::seed_seq salt{seed(), 0x454e4du, static_cast<unsigned>(node.node_id)};
+      std::mt19937 random(salt);
+      node.enemy_id = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(random)];
+    }
+    const auto& enemy = GetEnemy(node.enemy_id);
+    if (enemy.hp <= 0 || enemy.pattern.empty()) return;
   }
+  if (node.type == room::kShop) {
+    impl_->shop = ShopStock::Open(impl_->players.front(), seed(), node.node_id);
+  }
+  impl_->chosen_node = index;
+  impl_->boss_hp_seats = 0;
+  if (impl_->tower || impl_->preview) ++sequence_;
 }
 
 void Run::CancelFailedBattleStart() {
@@ -683,7 +794,7 @@ void Run::SetVote(int index) {
 int Run::vote_node() const { return impl_->vote_node; }
 
 std::string Run::SerializeMap() const {
-  if (impl_->preview) return {};
+  if (impl_->preview || impl_->tower) return {};
   std::string snapshot = "MAP|" + std::to_string(floor()) + '|' +
                          std::to_string(seed()) + '|' +
                          std::to_string(vote_node()) + '|' +
@@ -769,6 +880,8 @@ bool Run::ApplyMap(const std::string& line) {
         }
       }
     }
+    // 四层 V1 没有消费节点，按已完成层数恢复，不改变原 MAP 字段。
+    player.coins = kStartingCoins + next.floor * kBattleCoins;
     player.name = parts[0];
     if (!ParseNumber(parts[1], player.hp) || !ParseNumber(parts[2], player.max_hp) ||
         player.max_hp == 0 || player.hp > player.max_hp) {

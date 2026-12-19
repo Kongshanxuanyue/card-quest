@@ -136,12 +136,15 @@ void CheckLegacyLocks() {
   CHECK(run.vote_node() == 1);
   run.SetVote(-1);
   CHECK(run.vote_node() == -1);
-  for (int f = 1; f < 4; ++f) {
+  for (int f = 1; f < 3; ++f) {
     run.ChooseNode(0);
     CHECK(!run.EnsureReward().empty());
     run.TakeReward(-1, -1);
   }
-  CHECK(run.visited_node(3) == 0);
+  run.ChooseNode(0);
+  CHECK(run.EnsureReward().empty() && run.RollLoot().empty());
+  run.SetHp(0, 12);
+  CHECK(run.chapter_finished() && run.visited_node(3) == 0);
   run.SetVote(0);
   run.ChooseNode(0);
   CHECK(!run.CanEnterNode(0) && run.vote_node() == -1 && run.chosen_node() == -1);

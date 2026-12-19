@@ -17,6 +17,7 @@ namespace core {
 
 // B 内部类型，定义在 RunInternal.h
 struct RunPlayer;
+struct ShopStock;
 
 // 共享结构：战斗后的遗物奖励（卡牌奖励走 RollReward）
 struct LootDrop {
@@ -73,7 +74,7 @@ class Run {
   // 传 -1 表示跳过；内部会推进楼层
   void TakeReward(int host_index, int client_index);
 
-  // 战斗后每个玩家获得一个遗物（自动加入状态，LootDrop 只用于显示）
+  // 首次生成战利品时发放铜钱及可选遗物。每个席位保留一项，无遗物时 ID 为空。
   std::vector<LootDrop> RollLoot();
   const std::vector<LootDrop>& last_loot() const;
 
@@ -86,6 +87,8 @@ class Run {
 
   // ---- B 内部：只有地图场景用，可自由调整 ----
 
+  // 十五层单人逻辑入口，独立于四层 V1 和只读预览。
+  void StartTowerRun(CharacterId id, unsigned seed);
   // 离线预览。传入已走过的节点 ID，停在待选层；失败不替换当前局。
   bool StartMapPreview(CharacterId id, const std::vector<std::vector<MapNode>>& layout,
                        const std::vector<int>& visited_ids = {});
@@ -97,6 +100,16 @@ class Run {
   const std::vector<RunPlayer>& players() const;
 
   void ChooseNode(int index);
+  // 打开房间时保存编号，回调须传回原编号，防止旧页面误结算新节点。
+  using RoomTicket = unsigned long long;
+  RoomTicket room_ticket() const;
+  const ShopStock* shop(RoomTicket ticket) const;
+  bool BuyShopItem(RoomTicket ticket, int index);
+  bool RemoveShopCard(RoomTicket ticket, int index);
+  bool LeaveShop(RoomTicket ticket);
+  bool CompleteEvent(RoomTicket ticket);
+  bool ConfirmRest(RoomTicket ticket);
+  bool chapter_finished() const;
   // 仅在创建战斗场景失败时撤销锁定，允许重新选路。
   void CancelFailedBattleStart();
   int chosen_node() const;
@@ -118,6 +131,9 @@ class Run {
   Run();
 
   // 实现区：不属于契约，B 可自由调整。
+  bool CompleteRoom(NodeType expected, RoomTicket ticket);
+  // 跨重开保持递增，即使种子和路径相同也不会复用旧页面的编号。
+  RoomTicket sequence_ = 0;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
