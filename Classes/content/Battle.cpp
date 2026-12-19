@@ -15,6 +15,7 @@ namespace {
 constexpr std::size_t kOpeningHandSize = 5;
 constexpr std::size_t kCardsPerTurn = 5;
 constexpr int kEnergyPerTurn = 3;
+constexpr int kBraceThreshold = 5;
 
 bool Reject(std::string* error, const char* message) {
   if (error != nullptr) {
@@ -67,6 +68,25 @@ int Player::energy() const {
   return energy_;
 }
 
+int Player::strength() const { return strength_; }
+
+bool Player::retaining_block() const { return retaining_block_; }
+
+int Player::RelicValue(RelicTrigger trigger, RelicEffect effect) const {
+  int total = 0;
+  for (const auto& id : relics_) {
+    const auto& relic = GetRelic(id);
+    if (relic.trigger == trigger && relic.effect == effect && relic.value > 0) {
+      total = AddAmount(total, relic.value);
+    }
+  }
+  return total;
+}
+
+void Player::Heal(int amount) {
+  if (hp_ > 0 && hp_ < max_hp_) hp_ += std::min(amount, max_hp_ - hp_);
+}
+
 bool Player::ended() const {
   return ended_;
 }
@@ -100,12 +120,20 @@ void Player::DrawToHand(std::size_t count) {
 }
 
 void Player::BeginTurn() {
-  block_ = 0;
+  if (!retaining_block_) block_ = 0;
+  retaining_block_ = false;
   energy_ = kEnergyPerTurn;
   ended_ = false;
 }
 
 void Player::FinishTurn() {
+  // 先结算腕绳，再检查撑钟架的护盾门槛，与遗物排列顺序无关。
+  GainBlock(RelicValue(RelicTrigger::kTurnEnd, RelicEffect::kBlockTurnEnd));
+  if (block_ >= kBraceThreshold) {
+    const int bonus = RelicValue(RelicTrigger::kTurnEnd, RelicEffect::kStrengthIfBlock);
+    strength_ = AddAmount(strength_, bonus);
+  }
+  Heal(RelicValue(RelicTrigger::kTurnEnd, RelicEffect::kHealTurnEnd));
   deck_.DiscardAll(hand_);
   hand_.clear();
   ended_ = true;
@@ -132,6 +160,7 @@ Enemy::Enemy(const EnemyDef& definition)
     : name_(definition.name),
       hp_(definition.hp),
       max_hp_(definition.hp),
+      mirror_(definition.ai == "mirror"),
       pattern_(definition.pattern) {}
 
 const std::string& Enemy::name() const {
@@ -152,6 +181,20 @@ int Enemy::block() const {
 
 int Enemy::poison() const {
   return poison_;
+}
+
+int Enemy::vulnerable() const { return vulnerable_; }
+
+void Enemy::ReactToCard(CardType type) {
+  if (!mirror_) return;
+  // 镜子模仿最后一张牌的类型，数值仍取自 B 的行动表。
+  const auto wanted = type == CardType::kAttack ? IntentType::kAttack : IntentType::kBlock;
+  for (std::size_t i = 0; i < pattern_.size(); ++i) {
+    if (pattern_[i].type == wanted) {
+      intent_index_ = i;
+      return;
+    }
+  }
 }
 
 const Intent* Enemy::intent() const {
@@ -207,6 +250,7 @@ void Enemy::TickPoison() {
 }
 
 void Enemy::TakeTurn(std::vector<Player>& players) {
+  if (vulnerable_ > 0) --vulnerable_;
   block_ = 0;
   const Intent* action = intent();
   if (action == nullptr) {
@@ -243,6 +287,16 @@ struct Battle::Impl {
   bool started = false;
   bool remote = false;
   int turn = 1;
+
+  void RewardVictory() {
+    for (auto& player : players) {
+      const int before = player.hp();
+      player.Heal(player.RelicValue(RelicTrigger::kBattleEnd, RelicEffect::kHealAfterBattle));
+      if (player.hp() > before) {
+        log.push_back(player.name() + "战后恢复 " + std::to_string(player.hp() - before) + " 点生命");
+      }
+    }
+  }
 
   bool IsOver() const {
     if (!started || !enemy) {
@@ -311,20 +365,17 @@ void Battle::Start() {
     if (player.hp() <= 0) {
       continue;
     }
-    std::size_t opening_hand_size = kOpeningHandSize;
-    for (const std::string& relic_id : player.relics()) {
-      const RelicDef& relic = GetRelic(relic_id);
-      if (relic.trigger == RelicTrigger::kBattleStart &&
-          relic.effect == RelicEffect::kDrawStart && relic.value > 0) {
-        opening_hand_size += static_cast<std::size_t>(relic.value);
-      }
-    }
+    player.BeginTurn();
+    const auto start = RelicTrigger::kBattleStart;
+    player.GainBlock(player.RelicValue(start, RelicEffect::kBlockStart));
+    player.strength_ = player.RelicValue(start, RelicEffect::kStrengthStart);
+    const std::size_t opening_hand_size = kOpeningHandSize +
+        player.RelicValue(start, RelicEffect::kDrawStart);
 
     const std::size_t hand_count = player.hand().size();
     if (hand_count < opening_hand_size) {
       player.DrawToHand(opening_hand_size - hand_count);
     }
-    player.BeginTurn();
   }
 
   if (!impl_->enemy_id.empty()) {
@@ -370,13 +421,11 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   if (card.cost > player->energy()) {
     return Reject(error, "能量不足。");
   }
-  if (card.strength != 0 || card.vulnerable != 0 || card.energy != 0 ||
-      card.retain_block) {
-    return Reject(error, "这张牌的效果还未实现。");
-  }
+  const bool has_effect = card.damage || card.block || card.draw || card.poison ||
+                          card.consume_poison || card.strength || card.vulnerable ||
+                          card.energy || card.retain_block;
   if (card.damage < 0 || card.block < 0 || card.draw < 0 || card.poison < 0 ||
-      (card.damage == 0 && card.block == 0 && card.draw == 0 &&
-       card.poison == 0 && !card.consume_poison) ||
+      card.strength < 0 || card.vulnerable < 0 || card.energy < 0 || !has_effect ||
       (card.damage > 0 && card.hits <= 0)) {
     return Reject(error, "卡牌效果数据无效。");
   }
@@ -384,13 +433,8 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   const int old_hp = impl_->enemy->hp();
   int poison_added = card.poison;
   if (poison_added > 0) {
-    for (const std::string& relic_id : player->relics()) {
-      const RelicDef& relic = GetRelic(relic_id);
-      if (relic.trigger == RelicTrigger::kCardPlayed &&
-          relic.effect == RelicEffect::kPoisonBonus && relic.value > 0) {
-        poison_added = AddAmount(poison_added, relic.value);
-      }
-    }
+    const int bonus = player->RelicValue(RelicTrigger::kCardPlayed, RelicEffect::kPoisonBonus);
+    poison_added = AddAmount(poison_added, bonus);
   }
 
   // 抽牌会追加到手牌末尾，原来的下标仍有效。结算完才弃掉打出的牌。
@@ -399,24 +443,36 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   }
   player->DiscardCard(index);
   player->SpendEnergy(card.cost);
+  Enemy& enemy = *impl_->enemy;
   if (card.damage > 0) {
-    for (int hit = 0; hit < card.hits && impl_->enemy->hp() > 0; ++hit) {
-      impl_->enemy->TakeDamage(card.damage);
+    int damage = card.damage;
+    if (card.type == CardType::kAttack) {
+      damage = AddAmount(damage, player->strength());
+      if (enemy.vulnerable() > 0) damage = AddAmount(damage, damage / 2);
+    }
+    for (int hit = 0; hit < card.hits && enemy.hp() > 0; ++hit) {
+      enemy.TakeDamage(damage);
     }
   }
   player->GainBlock(card.block);
+  player->energy_ = AddAmount(player->energy_, card.energy);
+  player->strength_ = AddAmount(player->strength_, card.strength);
+  if (card.retain_block) player->retaining_block_ = true;
   if (card.consume_poison) {
     // 耗毒只消耗出牌前留在敌人身上的层数。新毒在下面叠加。
-    impl_->enemy->TakeDamage(impl_->enemy->ConsumePoison());
+    enemy.TakeDamage(enemy.ConsumePoison());
   }
-  if (poison_added > 0 && impl_->enemy->hp() > 0) {
-    impl_->enemy->AddPoison(poison_added);
+  if (enemy.hp() > 0) {
+    enemy.AddPoison(poison_added);
+    enemy.vulnerable_ = AddAmount(enemy.vulnerable_, card.vulnerable);
+    enemy.ReactToCard(card.type);
   }
   std::string entry = player->name() + "使出「" + card.name + "」";
   if (old_hp > impl_->enemy->hp()) {
     entry += "，敌人失去 " + std::to_string(old_hp - impl_->enemy->hp()) + " 点生命";
   }
   impl_->log.push_back(entry);
+  if (win()) impl_->RewardVictory();
   return true;
 }
 
@@ -440,6 +496,7 @@ bool Battle::EndTurn(int player_index, std::string* error) {
                          std::to_string(old_hp - impl_->enemy->hp()) + " 点生命");
   }
   if (over()) {
+    if (win()) impl_->RewardVictory();
     return true;
   }
   impl_->log.push_back(impl_->enemy->name() + " · " + impl_->enemy->IntentText());
@@ -544,6 +601,35 @@ bool ReadIntent(const string& text, EnemyDef& enemy) {
   enemy.pattern.push_back(action);
   return true;
 }
+
+bool ReadValue(const string& field, const string& prefix, int& value) {
+  return field.find(prefix) == 0 && Number(field.substr(prefix.size()), value);
+}
+
+// 状态沿用原有文本栏。没有增益时仍发送旧格式，旧快照也能直接读取。
+string PlayerStatus(const Player& player, int turn) {
+  string status = "回合 " + to_string(turn);
+  if (player.strength()) status += " 力量 " + to_string(player.strength());
+  if (player.retaining_block()) status += " 留盾";
+  return status;
+}
+
+bool ReadPlayerStatus(string text, int& round, int& strength, bool& retain) {
+  if (text.empty()) return true;
+  const string suffix = " 留盾";
+  const auto pos = text.find(suffix);
+  if (pos != string::npos) {
+    if (pos + suffix.size() != text.size()) return false;
+    retain = true;
+    text.erase(pos);
+  }
+  const auto bonus = text.find(" 力量 ");
+  if (bonus != string::npos) {
+    if (!ReadValue(text.substr(bonus), " 力量 ", strength)) return false;
+    text.erase(bonus);
+  }
+  return ReadValue(text, "回合 ", round) && round > 0;
+}
 }  // namespace
 
 std::string Battle::Serialize() const {
@@ -552,7 +638,7 @@ std::string Battle::Serialize() const {
   for (const Player& p : impl_->players) {
     data += "P|" + PlainText(p.name()) + "|" + to_string(p.hp()) + "|" +
             to_string(p.max_hp()) + "|" + to_string(p.block()) + "|" +
-            to_string(p.energy()) + "|回合 " + to_string(turn()) + "|" +
+            to_string(p.energy()) + "|" + PlayerStatus(p, turn()) + "|" +
             to_string(p.ended()) + "|" + to_string(p.hp() == 0) + "|";
     for (std::size_t i = 0; i < p.relics().size(); ++i) {
       if (i != 0) data += ',';
@@ -568,7 +654,9 @@ std::string Battle::Serialize() const {
   const Enemy& enemy = *impl_->enemy;
   data += "E|" + PlainText(enemy.name()) + "|" + to_string(enemy.hp()) + "|" +
           to_string(enemy.max_hp()) + "|" + to_string(enemy.block()) + "|中毒 " +
-          to_string(enemy.poison()) + "|" + enemy.IntentText() + "@L|";
+          to_string(enemy.poison());
+  if (enemy.vulnerable()) data += " 易伤 " + to_string(enemy.vulnerable());
+  data += "|" + enemy.IntentText() + "@L|";
   for (const auto& entry : log()) data += PlainText(entry) + "~";
   return data + "@R|" + to_string(over()) + "|" + to_string(win());
 }
@@ -590,13 +678,11 @@ bool Battle::ApplySnapshot(const std::string& snapshot) {
         setup.max_hp == 0 || setup.hp > setup.max_hp) return false;
     if (!p[9].empty()) setup.relics = Split(p[9], ',');
     int round = 1;
-    const string prefix = "回合 ";
-    if (!p[6].empty() && (p[6].find(prefix) != 0 ||
-        !Number(p[6].substr(prefix.size()), round) || round == 0)) return false;
-    if (i > 0 && round != next->turn) return false;
-    next->turn = round;
     next->players.emplace_back(setup, 0);
     Player& player = next->players.back();
+    if (!ReadPlayerStatus(p[6], round, player.strength_, player.retaining_block_)) return false;
+    if (i > 0 && round != next->turn) return false;
+    next->turn = round;
     if (!Number(p[4], player.block_) || !Number(p[5], player.energy_) ||
         (p[7] != "0" && p[7] != "1") || p[8] != to_string(setup.hp == 0) ||
         !wire::Cards(p[10], player.hand_) || !Number(p[11], player.remote_draw_) ||
@@ -612,10 +698,11 @@ bool Battle::ApplySnapshot(const std::string& snapshot) {
       hp > def.hp || !ReadIntent(e[6], def)) return false;
   next->enemy = std::make_unique<Enemy>(def);
   next->enemy->hp_ = hp;
-  const string poison = "中毒 ";
   if (!Number(e[4], next->enemy->block_)) return false;
-  if (!e[5].empty() && (e[5].find(poison) != 0 ||
-      !Number(e[5].substr(poison.size()), next->enemy->poison_))) return false;
+  const auto bonus = e[5].find(" 易伤 ");
+  if (!e[5].empty() && !ReadValue(e[5].substr(0, bonus), "中毒 ", next->enemy->poison_)) return false;
+  if (bonus != string::npos &&
+      !ReadValue(e[5].substr(bonus), " 易伤 ", next->enemy->vulnerable_)) return false;
 
   const auto history = Split(sections[count + 1], '|');
   if (history.size() != 2 || history[0] != "L") return false;

@@ -27,7 +27,7 @@ const Color3B kMuted(171, 196, 216);
 const Color3B kCoral(255, 151, 126);
 
 void DrawHealth(Node* root, float x, const string& name, int hp,
-                int maximum, int block, Color3B color) {
+                int maximum, const string& status, Color3B color) {
   MakePanel(root, {446, 116}, {x, 516}, {25, 46, 68, 255});
   MakeLabel(root, name, 25, {x - 197, 544}, color)
       ->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
@@ -38,8 +38,11 @@ void DrawHealth(Node* root, float x, const string& name, int hp,
     const float width = 394.f * std::min(hp, maximum) / maximum;
     MakePanel(root, {width, 8}, {x - 197 + width / 2, 515}, Color4B(color));
   }
-  MakeLabel(root, "护盾  " + to_string(block), 18, {x - 197, 486}, kMuted)
-      ->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
+  // 头像占去左侧 102 像素，状态行与实际血条居中对齐。
+  auto row = MakeLabel(root, status, 17, {x + 51, 486}, color);
+  if (row->getContentSize().width > 292) {
+    row->setScale(292 / row->getContentSize().width);
+  }
 }
 
 class BattleScene : public Scene {
@@ -167,9 +170,10 @@ class BattleScene : public Scene {
         Refresh();
       }
     }
-    // BattleNet::Poll 会一次取空队列，跨场景时必须保留紧随 STATE 的奖励消息。
+    // [C集成-03] C（刘建韬）：使用 C 的 TakeIf，只消费战斗消息，
+    // STATE 后面的 REWARD/RESULT 留给当前场景的后续流程。
     string line;
-    while (net::NetSession::Get().Poll(&line)) {
+    while (net::NetSession::Get().TakeIf("STATE ", &line)) {
       if (line.find("STATE ") == 0) {
         const int turn = battle_.turn();
         const auto history_size = battle_.log().size();
@@ -187,10 +191,12 @@ class BattleScene : public Scene {
         }
         offset_ = 0;
         Refresh();
-      } else if (line.find("REWARD|") == 0 || line.find("RESULT|") == 0) {
-        next_(line);
-        return;
       }
+    }
+    while (net::NetSession::Get().TakeIf("REWARD|", &line) ||
+           net::NetSession::Get().TakeIf("RESULT|", &line)) {
+      next_(line);
+      return;
     }
   }
 
@@ -302,15 +308,18 @@ class BattleScene : public Scene {
     } else {
       MakeLabel(this, error_, 18, {477, 607}, kCoral);
     }
-    DrawHealth(this, 249, player.name(), player.hp(), player.max_hp(), player.block(), kMint);
-    DrawHealth(this, 711, enemy.name(), enemy.hp(), enemy.max_hp(), enemy.block(), kCoral);
-    MakeLabel(this, "能量  " + to_string(player.energy()), 20, {402, 486}, kGold);
-    MakeLabel(this, "中毒  " + to_string(enemy.poison()), 18, {683, 486}, kMint);
+    string hero = "护盾 " + to_string(player.block()) + "    能量 " + to_string(player.energy());
+    if (player.strength()) hero += "    力量 " + to_string(player.strength());
+    if (player.retaining_block()) hero += "    留盾";
+    string foe = "护盾 " + to_string(enemy.block()) + "    中毒 " + to_string(enemy.poison());
+    if (enemy.vulnerable()) foe += "    易伤 " + to_string(enemy.vulnerable());
+    DrawHealth(this, 249, player.name(), player.hp(), player.max_hp(), hero, kMint);
+    DrawHealth(this, 711, enemy.name(), enemy.hp(), enemy.max_hp(), foe, kCoral);
     DrawHistory(player);
     if (!battle_.over()) {
       MakeLabel(this, "敌人意图    " + enemy.IntentText(), 20, {812, 607}, kGold);
       if (player.ended() || player.hp() == 0) {
-        MakeLabel(this, player.ended() ? "等待队友结束回合" : "已阵亡，正在观战",
+        MakeLabel(this, player.hp() == 0 ? "已阵亡，正在观战" : "等待队友结束回合",
                   22, {480, 180}, kMuted);
       } else {
         DrawHand(player);
