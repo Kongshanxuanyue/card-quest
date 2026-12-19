@@ -21,7 +21,7 @@ void Check(bool ok, int line) {
 
 void CheckTower(CharacterId role) {
   auto& run = Run::Get();
-  run.StartTowerRun(role, 12345);
+  run.StartTowerRun(role, 12345, Run::Layout::kFixed);
   int balance = 30;
   int elites = 0;
   std::set<std::string> owned;
@@ -75,14 +75,14 @@ void CheckTower(CharacterId role) {
   }
   CHECK(elites == 3);
   std::cout << "tower coins=" << balance << " relics=" << owned.size() << '\n';
-  run.StartTowerRun(role, 12345);
+  run.StartTowerRun(role, 12345, Run::Layout::kFixed);
   CHECK(run.players()[0].coins == 30 && run.players()[0].relics.empty());
   run.ChooseNode(0);
   run.SetHp(0, 0);
   CHECK(run.EnsureReward().empty() && run.RollLoot().empty() && run.players()[0].coins == 30);
 }
 
-void CheckLegacy() {
+void CheckCoop() {
   auto& run = Run::Get();
   run.NewCoopGame(CharacterId::kWarrior, 123);
   run.SetCharacter(1, CharacterId::kPoisoner);
@@ -100,22 +100,23 @@ void CheckLegacy() {
   run.Reset();
   CHECK(run.ApplyMap(next) && run.ApplyMap(next));
   for (const auto& p : run.players()) CHECK(p.coins == 45);
-  run.NewGame(CharacterId::kWarrior, 123);
+  run.NewCoopGame(CharacterId::kWarrior, 123);
+  run.SetCharacter(1, CharacterId::kPoisoner);
   CHECK(run.players()[0].coins == 30);
-  for (int f = 0; f < 3; ++f) {
+  for (int f = 0; f < run.floor_count() - 1; ++f) {
     run.ChooseNode(0);
     run.EnsureReward();
     run.TakeReward(-1, -1);
   }
   run.ChooseNode(0);
   run.SetHp(0, 1);
-  CHECK(run.RollLoot().empty() && run.players()[0].coins == 75);
+  CHECK(run.RollLoot().empty() && run.players()[0].coins == 135);
 }
 }  // namespace
 
 int main() {
   CheckTower(CharacterId::kWarrior);
   CheckTower(CharacterId::kPoisoner);
-  CheckLegacy();
+  CheckCoop();
   std::cout << "WalletTest passed\n";
 }

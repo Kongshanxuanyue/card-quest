@@ -7,6 +7,7 @@
 #include "RunInternal.h"
 #include "MapSymbols.h"
 #include "ShopScene.h"
+#include "EventScene.h"
 #include "framework/GamePalette.h"
 #include "framework/RewardScene.h"
 #include "framework/SceneUtil.h"
@@ -103,10 +104,6 @@ void DrawStop(Node* root, Vec2 pos, NodeType type, bool active,
 
 }  // namespace
 
-const Run& MapSceneBase::DisplayRun() const {
-  return preview_ ? *preview_ : Run::Get();
-}
-
 void MapSceneBase::Setup(const std::function<void()>& enter_battle, bool client) {
   enter_battle_ = enter_battle;
   client_ = client;
@@ -147,32 +144,26 @@ void MapSceneBase::Select(int index) {
 }
 
 void MapSceneBase::Activate(int index) {
-  if (leaving_ || index < 0 || !DisplayRun().CanEnterNode(index)) return;
-  auto& run = preview_ ? *preview_ : Run::Get();
+  if (leaving_ || index < 0 || !Run::Get().CanEnterNode(index)) return;
+  auto& run = Run::Get();
+  const auto type = run.map()[run.floor()][index].type;
   if (!client_ && run.players().size() == 1 &&
-      run.map()[run.floor()][index].type == room::kShop) {
-    auto shop = ShopScene::create();
-    if (!shop) return;
+      (type == room::kShop || type == room::kEvent || type == room::kRest)) {
+    RoomScene* page = nullptr;
+    if (type == room::kShop) page = ShopScene::create();
+    else page = EventScene::create();
+    if (!page) return;
     run.ChooseNode(index);
-    if (!run.shop(run.room_ticket())) return;
+    if (!run.room_ticket()) return;
     leaving_ = true;
-    shop->Setup(run, !!preview_, [this] {
+    page->Setup(run, false, [this] {
       leaving_ = false;
       Render();
     });
-    Director::getInstance()->pushScene(shop);
+    Director::getInstance()->pushScene(page);
     return;
   }
-  if (!preview_) {
-    Select(index);
-    return;
-  }
-  if (preview_->boss_floor()) {
-    preview_ = Run::Get().CreateTowerPreview();
-  } else {
-    preview_->AdvancePreview(index);
-  }
-  Render();
+  Select(index);
 }
 
 void MapSceneBase::ScrollTo(float offset) {
@@ -180,7 +171,7 @@ void MapSceneBase::ScrollTo(float offset) {
   offset_ = std::max(0.f, std::min(limit_, offset));
   const auto height = kViewport.size.height;
   board_->setPositionY(kViewport.getMinY() - offset_ +
-                       std::max(0.f, height - DisplayRun().floor_count() * kPitch) / 2);
+                       std::max(0.f, height - Run::Get().floor_count() * kPitch) / 2);
   if (thumb_) {
     const float track = height - 32 - thumb_->getContentSize().height;
     thumb_->setPositionY(kViewport.getMinY() + 16 + track * offset_ / limit_);
@@ -189,12 +180,12 @@ void MapSceneBase::ScrollTo(float offset) {
 
 void MapSceneBase::Locate() {
   // 当前层下面保留一层，方便回顾刚走过的路线。
-  ScrollTo((DisplayRun().floor() - 1) * kPitch);
+  ScrollTo((Run::Get().floor() - 1) * kPitch);
 }
 
 int MapSceneBase::NodeAt(Vec2 point, int& floor) const {
   if (!board_ || leaving_ || !kViewport.containsPoint(point)) return -1;
-  const auto& run = DisplayRun();
+  const auto& run = Run::Get();
   const Vec2 local = point - board_->getPosition();
   floor = static_cast<int>(std::floor(local.y / kPitch));
   if (floor < 0 || floor >= run.floor_count()) return -1;
@@ -208,8 +199,8 @@ int MapSceneBase::NodeAt(Vec2 point, int& floor) const {
 int MapSceneBase::Hit(Vec2 point) const {
   int floor = -1;
   const int i = NodeAt(point, floor);
-  return i >= 0 && floor == displayed_floor_ && floor == DisplayRun().floor() &&
-         DisplayRun().CanEnterNode(i) ? i : -1;
+  return i >= 0 && floor == displayed_floor_ && floor == Run::Get().floor() &&
+         Run::Get().CanEnterNode(i) ? i : -1;
 }
 
 void MapSceneBase::Hover(Vec2 point) {
@@ -223,7 +214,7 @@ void MapSceneBase::Hover(Vec2 point) {
   hint_->setVisible(i >= 0);
   if (i < 0) return;
 
-  const auto& run = DisplayRun();
+  const auto& run = Run::Get();
   const auto& map = run.map();
   const auto type = map[f][i].type;
   const auto center = Position(map, f, i);
@@ -242,13 +233,12 @@ void MapSceneBase::Hover(Vec2 point) {
   const auto& symbol = map_symbols::Lookup(type);
   const char* status = run.visited_node(f) == i ? "已走过" :
       !available ? (f > run.floor() ? "后续楼层" : "不可达") :
-      preview_ ? (run.boss_floor() ? "重新预览" : "点击试走") :
       client_ ? "点击推荐" : "点击进入";
   std::string hint = std::string(symbol.label) + " · " + status;
-  if (available && !run.players().empty() && (!preview_ || type == room::kElite)) {
+  if (available && !run.players().empty()) {
     const auto payout = PreviewPayout(run.players().front(), type);
     if (payout.coins > 0) {
-      hint += preview_ ? "\n预计 +" : "\n胜利 +";
+      hint += "\n胜利 +";
       hint += std::to_string(payout.coins) + " 铜钱";
       if (type == room::kElite) hint += payout.relic_ids.empty() ? "（替代）" : " 和遗物";
     }
@@ -259,7 +249,9 @@ void MapSceneBase::Hover(Vec2 point) {
   const bool voteOnLeft = f == run.floor() && run.vote_node() == i - 1 && i > 0;
   const float side = voted || (center.x > 480 && !voteOnLeft) ? -1.f : 1.f;
   const float y = center.y + board_->getPositionY();
-  hint_->setPosition(center.x + side * 132, std::max(103.f, std::min(527.f, y)));
+  const bool crowded = map[f].size() == 4;
+  hint_->setScale(crowded ? .78f : 1.f);
+  hint_->setPosition(center.x + side * (crowded ? 97 : 132), std::max(103.f, std::min(527.f, y)));
 }
 
 void MapSceneBase::HighlightKind(int index) {
@@ -274,7 +266,7 @@ void MapSceneBase::RefreshHighlights() {
     legend_[k]->setScale(k == selected_kind_ ? 1.12f : 1.f);
   }
   if (selected_kind_ < 0) return;
-  const auto& map = DisplayRun().map();
+  const auto& map = Run::Get().map();
   const auto& symbol = map_symbols::kSymbols[selected_kind_];
   for (int f = 0; f < static_cast<int>(map.size()); ++f) {
     for (int i = 0; i < static_cast<int>(map[f].size()); ++i) {
@@ -336,13 +328,46 @@ void MapSceneBase::BindInput() {
   _eventDispatcher->addEventListenerWithSceneGraphPriority(touch, content_);
 }
 
+void MapSceneBase::ShowModes() {
+  if (leaving_ || client_ || Run::Get().players().size() != 1) return;
+  pressed_ = -1;
+  board_ = nullptr;
+  legend_.clear();
+  auto root = content_;
+  root->removeAllChildren();
+  uiutil::MakeTitle(root, "选择冒险模式", 34, {480, 561}, kLight);
+  Text(root, "沿用当前角色，从第 1 层重新开始。开始后将清空本局进度。", 19, {480, 504}, kGold);
+  auto option = [this, root](float x, Run::Layout layout, const std::string& title,
+                             const std::string& desc, const std::string& note) {
+    uiutil::Surface(root, {388, 315}, {x, 308}, palette::kPanel, 18, true);
+    const bool quick = layout == Run::Layout::kQuick;
+    map_symbols::Draw(root, {x, 410}, quick ? room::kElite : NodeType::kBoss, 1.35f);
+    uiutil::MakeTitle(root, title, 28, {x, 342}, kLight);
+    Text(root, desc, 19, {x, 293}, kMint);
+    Text(root, note, 17, {x, 257}, kMuted);
+    uiutil::MakePanelButton(root, quick ? "开始快速模式" : "开始十五层",
+        {x, 201}, 226, palette::kPrimary, [this, layout] { StartMode(layout); });
+  };
+  option(267, Run::Layout::kQuick, "快速模式", "8 层固定路线 · 首领生命降低", "沿中路可体验全部六类房间");
+  option(693, Run::Layout::kSeeded, "十五层冒险", "随机路线 · 标准首领", "每次开始使用新的地图种子");
+  uiutil::MakePanelButton(root, "返回本局", {480, 77}, 198, palette::kSecondary, [this] { Render(); });
+}
+
+void MapSceneBase::StartMode(Run::Layout layout) {
+  auto& run = Run::Get();
+  if (leaving_ || board_ || client_ || run.players().size() != 1) return;
+  run.StartTowerRun(run.players().front().id, layout == Run::Layout::kQuick ? kQuickSeed : 0, layout);
+  displayed_floor_ = -1;
+  Render();
+}
+
 void MapSceneBase::Render() {
   auto root = content_;
   pressed_ = -1;
   hover_index_ = -1;
   legend_.clear();
   root->removeAllChildren();
-  const auto& run = DisplayRun();
+  const auto& run = Run::Get();
   const auto& players = run.players();
   const bool solo = players.size() == 1 && !client_;
   const auto& map = run.map();
@@ -353,30 +378,32 @@ void MapSceneBase::Render() {
   displayed_floor_ = floor;
   uiutil::MakePanel(root, {960, 90}, {480, 595}, palette::kGlass);
   uiutil::MakePanel(root, {960, 80}, {480, 40}, palette::kInk);
-  Text(root, preview_ ? "路线预览" : "冒险地图", 29, {98, 595}, kLight);
+  if (run.tower_version()) {
+    const auto title = run.tower_fallback() ? "固定回退" :
+                       run.quick_mode() ? "快速模式" : "十五层冒险";
+    Text(root, title, 23, {98, 612}, kLight);
+    Text(root, "V" + std::to_string(run.tower_version()) + " 种子 " + std::to_string(run.seed()),
+         15, {98, 577}, kGold);
+  } else {
+    Text(root, "冒险地图", 29, {98, 595}, kLight);
+  }
 
   if (solo) {
     const auto& player = players.front();
     Text(root, player.name + "   HP " + std::to_string(player.hp) + "/" +
          std::to_string(player.max_hp), 20, {282, 595}, kMint);
-    Text(root, (preview_ ? "试用 " : "铜钱 ") + std::to_string(player.coins), 19, {451, 595}, kGold);
+    Text(root, "铜钱 " + std::to_string(player.coins), 19, {451, 595}, kGold);
     Text(root, "遗物 " + std::to_string(player.relics.size()), 19, {559, 595}, kLight);
     uiutil::MakePanelButton(root, "牌组  " + std::to_string(player.deck.size()),
         {694, 595}, 130, palette::kSecondary, [this] {
           if (!leaving_) Director::getInstance()->pushScene(
-              uiutil::CreateDeckScene(DisplayRun().players().front().deck));
+              uiutil::CreateDeckScene(Run::Get().players().front().deck));
         });
-    uiutil::MakePanelButton(root, preview_ ? "返回本局" : "退出本局",
+    uiutil::MakePanelButton(root, "退出本局",
         {855, 595}, 140, palette::kSecondary, [this] {
           if (leaving_) return;
-          if (preview_) {
-            preview_.reset();
-            displayed_floor_ = -1;
-            Render();
-          } else {
-            Run::Get().Reset();
-            Director::getInstance()->popScene();
-          }
+          Run::Get().Reset();
+          Director::getInstance()->popScene();
         });
   } else {
     for (std::size_t i = 0; i < players.size(); ++i) {
@@ -384,7 +411,7 @@ void MapSceneBase::Render() {
       const float x = 360.f + i * 375.f;
       Text(root, player.name + "   HP " + std::to_string(player.hp) + "/" +
            std::to_string(player.max_hp), 20, {x, 612}, kMint);
-      Text(root, (preview_ ? "试用 " : "铜钱 ") + std::to_string(player.coins) + "    牌组 " +
+      Text(root, "铜钱 " + std::to_string(player.coins) + "    牌组 " +
            std::to_string(player.deck.size()) + "    遗物 " +
            std::to_string(player.relics.size()), 17, {x, 578}, kMuted);
     }
@@ -445,26 +472,21 @@ void MapSceneBase::Render() {
   for (const auto& symbol : map_symbols::kSymbols) {
     const int k = static_cast<int>(legend_.size());
     auto item = MenuItem::create([this, k](Ref*) { HighlightKind(k); });
-    item->setContentSize({62, 74});
-    item->setPosition({181.f + k * 63.f, 40});
+    item->setContentSize({56, 74});
+    item->setPosition({176.f + k * 56.f, 40});
     legend->addChild(item);
-    map_symbols::Draw(item, {31, 51}, symbol.type, .67f);
-    legend_.push_back(Text(item, symbol.label, 16, {31, 18}, kLight));
+    map_symbols::Draw(item, {28, 51}, symbol.type, .67f);
+    legend_.push_back(Text(item, symbol.label, 16, {28, 18}, kLight));
   }
   RefreshHighlights();
-  if (solo && !preview_) {
-    uiutil::MakePanelButton(root, "十五层预览", {641, 40}, 174, palette::kSecondary, [this] {
-      if (leaving_) return;
-      preview_ = Run::Get().CreateTowerPreview();
-      displayed_floor_ = -1;
-      Render();
-    });
+  if (solo) {
+    uiutil::MakePanelButton(root, "切换模式", {645, 40}, 155, palette::kPrimary,
+                            [this] { ShowModes(); });
   } else {
-    const auto hint = preview_ ? (run.boss_floor() ? "点击首领重新预览" : "滚轮 / 拖动 · 点击试走")
-                               : (client_ ? "点击节点推荐路线" : "点击节点确认路线");
+    const auto hint = client_ ? "点击节点推荐路线" : "点击节点确认路线";
     Text(root, hint, 17, {645, 40}, kMuted);
   }
-  uiutil::MakePanelButton(root, "定位当前层", {841, 40}, 174, palette::kSecondary,
+  uiutil::MakePanelButton(root, "定位当前层", {870, 40}, 143, palette::kSecondary,
                           [this] { Locate(); });
 }
 

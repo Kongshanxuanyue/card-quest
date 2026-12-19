@@ -11,6 +11,8 @@
 #include "RunInternal.h"
 #include "NodeProtocol.h"
 #include "Shop.h"
+#include "EventOffer.h"
+#include "TowerGenerator.h"
 #include "content/Content.h"
 
 namespace core {
@@ -41,27 +43,6 @@ const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
   }
 
   return &map[floor_index][node_index];
-}
-
-// V1 没有传连线。生成或恢复地图时补齐一次，此后所有入口只读 next_ids。
-void ConnectLegacyMap(TowerMap& map) {
-  int id = 0;
-  for (auto& row : map) {
-    int column = 0;
-    for (auto& node : row) {
-      node.node_id = id++;
-      node.column = column++;
-    }
-  }
-  for (std::size_t f = 1; f < map.size(); ++f) {
-    for (auto& source : map[f - 1]) {
-      for (const auto& target : map[f]) {
-        if (target.type == NodeType::kBoss || std::abs(source.column - target.column) <= 1) {
-          source.next_ids.push_back(target.node_id);
-        }
-      }
-    }
-  }
 }
 
 bool Reachable(const TowerMap& map, int floor, int arrived, int index) {
@@ -101,13 +82,14 @@ bool ParseNodeIndex(const std::string& text, int& index) {
 }
 
 bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes) {
-  const bool boss = floor == kLegacyFloorCount - 1;
+  const bool boss = floor == tower::quick_levels - 1;
   const auto entries = SplitFields(text, ',');
-  if (entries.size() != static_cast<std::size_t>(kLegacyWidths[floor])) {
+  if (entries.size() != nodes.size()) {
     return false;
   }
   const auto candidates = EnemyIdsForFloor(floor);
   const std::string prefix = boss ? "boss:" : "battle:";
+  std::size_t index = 0;
   for (const auto& entry : entries) {
     if (entry.compare(0, prefix.size(), prefix) != 0) {
       return false;
@@ -116,7 +98,9 @@ bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes)
     if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) {
       return false;
     }
-    nodes.push_back({boss ? NodeType::kBoss : NodeType::kBattle, id});
+    auto& node = nodes[index++];
+    node.type = boss ? NodeType::kBoss : NodeType::kBattle;
+    node.enemy_id = id;
   }
   return true;
 }
@@ -283,6 +267,8 @@ BattlePayout PreviewPayout(const RunPlayer& player, NodeType type) {
 struct Run::Impl {
   unsigned seed = 0;
   unsigned last_seed = 0;
+  unsigned tower_version = 0;
+  bool tower_fallback = false;
   int floor = 0;
   int chosen_node = -1;
   std::vector<int> visited;
@@ -293,7 +279,10 @@ struct Run::Impl {
   bool received_reward = false;
   bool preview = false;
   bool tower = false;
+  Layout layout = Layout::kSeeded;
   ShopStock shop;
+  EventOffer event;
+  unsigned events_seen = 0;
   std::vector<RunPlayer> players;
   std::vector<std::vector<MapNode>> map;
   std::vector<std::vector<int>> reward_cards;
@@ -310,6 +299,7 @@ struct Run::Impl {
   void ResolveNode(bool cleared) {
     if (cleared) visited.push_back(chosen_node);
     shop = {};
+    event = {};
     chosen_node = vote_node = -1;
     reward_cards.clear();
     loot.clear();
@@ -328,37 +318,6 @@ struct Run::Impl {
     return !chapter_finished && chosen_node < 0 && !RewardsPending();
   }
 
-  void Start(CharacterId host, unsigned requested_seed, bool coop) {
-    Impl next;
-    next.seed = requested_seed == 0 ? std::max(1u, std::random_device{}())
-                                    : requested_seed;
-    next.last_seed = next.seed;
-    next.cooperative = coop;
-    std::mt19937 random(next.seed);
-    next.map.reserve(kLegacyFloorCount);
-    for (int floor_index = 0; floor_index < kLegacyFloorCount; ++floor_index) {
-      const auto candidates = EnemyIdsForFloor(floor_index);
-      // 缺少候选时保留原来的冒险状态，避免启动只有部分楼层的一局。
-      if (candidates.empty()) {
-        return;
-      }
-
-      const bool boss = floor_index == kLegacyFloorCount - 1;
-      const NodeType type = boss ? NodeType::kBoss : NodeType::kBattle;
-      const std::size_t node_count = kLegacyWidths[floor_index];
-      std::uniform_int_distribution<std::size_t> pick(0, candidates.size() - 1);
-      next.map.emplace_back();
-      auto& nodes = next.map.back();
-      nodes.reserve(node_count);
-      for (std::size_t index = 0; index < node_count; ++index) {
-        nodes.push_back({type, candidates[pick(random)]});
-      }
-    }
-
-    ConnectLegacyMap(next.map);
-    next.players.push_back(MakeRunPlayer(host));
-    *this = std::move(next);
-  }
 };
 
 Run& Run::Get() {
@@ -371,14 +330,32 @@ Run::Run() : impl_(std::make_unique<Impl>()) {}
 Run::~Run() = default;
 
 void Run::NewGame(CharacterId id, unsigned seed) {
-  impl_->Start(id, seed, false);
+  StartTowerRun(id, seed);
 }
 
-void Run::StartTowerRun(CharacterId id, unsigned seed) {
+bool Run::quick_mode() const { return impl_->layout == Layout::kQuick; }
+
+int Run::source_level() const {
+  if (floor() < 0 || floor() >= floor_count()) return 0;
+  return quick_mode() ? tower::quick_sources[floor()] : floor() + 1;
+}
+
+unsigned Run::tower_version() const { return impl_->tower_version; }
+bool Run::tower_fallback() const { return impl_->tower_fallback; }
+
+void Run::StartTowerRun(CharacterId id, unsigned seed, Layout layout) {
   Impl next;
   next.tower = true;
   next.seed = next.last_seed = seed ? seed : std::max(1u, std::random_device{}());
-  next.map = MakeFixedTower();
+  next.tower_version = kTowerVersion;
+  next.layout = layout;
+  switch (layout) {
+    case Layout::kSeeded:
+      next.map = tower::Generate(next.seed, next.tower_fallback, tower::Valid);
+      break;
+    case Layout::kFixed: next.map = MakeFixedTower(); break;
+    case Layout::kQuick: next.map = tower::QuickMap(); break;
+  }
   next.players.push_back(MakeRunPlayer(id));
   *impl_ = std::move(next);
 }
@@ -408,12 +385,13 @@ bool Run::StartMapPreview(CharacterId id, const TowerMap& layout,
   return true;
 }
 
-std::unique_ptr<Run> Run::CreateTowerPreview() const {
+std::unique_ptr<Run> Run::CreateTowerPreview(Layout layout) const {
   if (impl_->players.size() != 1 || impl_->cooperative) return nullptr;
   std::unique_ptr<Run> preview(new Run());
-  if (!preview->StartMapPreview(impl_->players.front().id, MakeFixedTower())) return nullptr;
+  preview->StartTowerRun(impl_->players.front().id, seed(), layout);
+  preview->impl_->tower = false;
+  preview->impl_->preview = true;
   preview->impl_->players = impl_->players;
-  preview->impl_->seed = seed();
   // 试用钱包只存在于预览副本，足够体验一次买牌、遗物和删牌。
   preview->impl_->players.front().coins = 180;
   preview->impl_->players.front().shop_removals = 0;
@@ -429,7 +407,24 @@ bool Run::AdvancePreview(int index) {
 }
 
 void Run::NewCoopGame(CharacterId host, unsigned seed) {
-  impl_->Start(host, seed, true);
+  Impl next;
+  next.cooperative = true;
+  next.seed = next.last_seed = seed ? seed : std::max(1u, std::random_device{}());
+  next.layout = Layout::kQuick;
+  next.tower_version = kTowerVersion;
+  next.map = tower::QuickMap();
+  std::mt19937 random(next.seed);
+  for (int f = 0; f < tower::quick_levels; ++f) {
+    const auto pool = EnemyIdsForFloor(f);
+    if (pool.empty()) return;
+    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
+    for (auto& node : next.map[f]) {
+      node.type = f == tower::quick_levels - 1 ? NodeType::kBoss : NodeType::kBattle;
+      node.enemy_id = pool[pick(random)];
+    }
+  }
+  next.players.push_back(MakeRunPlayer(host));
+  *impl_ = std::move(next);
 }
 
 void Run::SetCharacter(int player_index, CharacterId id) {
@@ -720,8 +715,31 @@ bool Run::RemoveShopCard(RoomTicket ticket, int index) {
 }
 
 bool Run::LeaveShop(RoomTicket ticket) { return CompleteRoom(room::kShop, ticket); }
-bool Run::CompleteEvent(RoomTicket ticket) { return CompleteRoom(room::kEvent, ticket); }
-bool Run::ConfirmRest(RoomTicket ticket) { return CompleteRoom(room::kRest, ticket); }
+const EventOffer* Run::event_offer(RoomTicket ticket) const {
+  return ticket && ticket == room_ticket() && current_node_type() == room::kEvent
+      ? &impl_->event : nullptr;
+}
+
+bool Run::ResolveEvent(RoomTicket ticket, EventAction action, int target) {
+  const auto* offer = event_offer(ticket);
+  if (!offer) return false;
+  auto next = impl_->players.front();
+  if (!offer->Apply(next, action, target) || !CompleteRoom(room::kEvent, ticket)) return false;
+  impl_->players.front() = std::move(next);
+  ++impl_->events_seen;
+  return true;
+}
+
+bool Run::CompleteEvent(RoomTicket ticket) {
+  return ResolveEvent(ticket, EventAction::kLeave);
+}
+
+bool Run::ConfirmRest(RoomTicket ticket) {
+  if (!CompleteRoom(room::kRest, ticket)) return false;
+  auto& player = impl_->players.front();
+  player.hp += RestAmount(player);
+  return true;
+}
 
 int Run::chosen_node() const { return impl_->chosen_node; }
 
@@ -753,17 +771,20 @@ void Run::ChooseNode(int index) {
         const auto& past = impl_->map[f][impl_->visited[f]];
         if (past.type == node.type) recent.insert(recent.begin(), past.enemy_id);
       }
-      const auto pool = TowerEnemyPool(floor() + 1, node.type, recent);
+      const auto pool = TowerEnemyPool(source_level(), node.type, recent);
       if (pool.empty()) return;
       std::seed_seq salt{seed(), 0x454e4du, static_cast<unsigned>(node.node_id)};
       std::mt19937 random(salt);
       node.enemy_id = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(random)];
+      if (quick_mode() && node.type == NodeType::kBoss) node.enemy_id = "quick_" + node.enemy_id;
     }
     const auto& enemy = GetEnemy(node.enemy_id);
     if (enemy.hp <= 0 || enemy.pattern.empty()) return;
   }
   if (node.type == room::kShop) {
     impl_->shop = ShopStock::Open(impl_->players.front(), seed(), node.node_id);
+  } else if (node.type == room::kEvent) {
+    impl_->event = EventOffer::Open(impl_->players.front().id, seed(), impl_->events_seen, node.node_id);
   }
   impl_->chosen_node = index;
   impl_->boss_hp_seats = 0;
@@ -820,7 +841,7 @@ std::string Run::SerializeMap() const {
 }
 
 bool Run::ApplyMap(const std::string& line) {
-  constexpr std::size_t kFirstPlayer = 5 + kLegacyFloorCount;
+  constexpr std::size_t kFirstPlayer = 5 + tower::quick_levels;
   const auto fields = SplitFields(line, '|');
   if ((fields.size() != kFirstPlayer + 1 && fields.size() != kFirstPlayer + 2) ||
       fields[0] != "MAP" || line.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
@@ -829,14 +850,16 @@ bool Run::ApplyMap(const std::string& line) {
 
   Impl next;
   int arrived = -1;
-  if (!ParseNumber(fields[1], next.floor) || next.floor >= kLegacyFloorCount ||
+  if (!ParseNumber(fields[1], next.floor) || next.floor >= tower::quick_levels ||
       !ParseNumber(fields[2], next.seed) || next.seed == 0 ||
       !ParseNodeIndex(fields[3], next.vote_node) || !ParseNodeIndex(fields[4], arrived)) {
     return false;
   }
   next.last_seed = next.seed;
-  next.map.resize(kLegacyFloorCount);
-  for (int f = 0; f < kLegacyFloorCount; ++f) {
+  next.layout = Layout::kQuick;
+  next.tower_version = kTowerVersion;
+  next.map = tower::QuickMap();
+  for (int f = 0; f < tower::quick_levels; ++f) {
     if (!ParseFloor(fields[5 + f], f, next.map[f])) {
       return false;
     }
@@ -845,7 +868,6 @@ bool Run::ApplyMap(const std::string& line) {
   if (next.floor == 0 ? arrived != -1 : !FindMapNode(next.map, next.floor - 1, arrived)) {
     return false;
   }
-  ConnectLegacyMap(next.map);
   if (next.vote_node != -1 && !Reachable(next.map, next.floor, arrived, next.vote_node)) {
     return false;
   }
@@ -880,7 +902,7 @@ bool Run::ApplyMap(const std::string& line) {
         }
       }
     }
-    // 四层 V1 没有消费节点，按已完成层数恢复，不改变原 MAP 字段。
+    // 联机地图 没有消费节点，按已完成层数恢复，不改变原 MAP 字段。
     player.coins = kStartingCoins + next.floor * kBattleCoins;
     player.name = parts[0];
     if (!ParseNumber(parts[1], player.hp) || !ParseNumber(parts[2], player.max_hp) ||

@@ -1,53 +1,17 @@
 #pragma once
 
 #include "Shop.h"
-#include "framework/GamePalette.h"
-#include "framework/SceneUtil.h"
-#include "framework/SceneUtilInternal.h"
+#include "RoomScene.h"
 
 namespace core {
 
 // 库存和交易由 Run 管理，翻页、取消和重绘均不改变本局。
-class ShopScene final : public cocos2d::Scene {
+class ShopScene final : public RoomScene {
  public:
   CREATE_FUNC(ShopScene);
 
-  void Setup(Run& run, bool trial, const std::function<void()>& back) {
-    run_ = &run;
-    ticket_ = run.room_ticket();
-    trial_ = trial;
-    back_ = back;
-    auto director = cocos2d::Director::getInstance();
-    const auto size = director->getVisibleSize();
-    auto root = cocos2d::Node::create();
-    root->setContentSize({960, 640});
-    root->setAnchorPoint({.5f, .5f});
-    root->setScale(std::min(size.width / 960, size.height / 640));
-    root->setPosition(director->getVisibleOrigin() + cocos2d::Vec2(size.width / 2, size.height / 2));
-    addChild(root);
-    uiutil::PageGround(root);
-    page_ = cocos2d::Node::create();
-    root->addChild(page_);
-    Shelf();
-  }
-
  private:
-  Run* run_ = nullptr;
-  Run::RoomTicket ticket_ = 0;
-  bool trial_ = false;
-  cocos2d::Node* page_ = nullptr;
-  std::function<void()> back_;
-
-  static std::string Effects(const CardDef& c) {
-    std::string s;
-    if (c.damage) s += "伤害 " + std::to_string(c.damage);
-    if (c.hits > 1) s += "×" + std::to_string(c.hits);
-    if (c.block) s += " 护盾 " + std::to_string(c.block);
-    if (c.draw) s += " 抽牌 " + std::to_string(c.draw);
-    if (c.poison) s += " 中毒 " + std::to_string(c.poison);
-    if (c.consume_poison) s += " 引爆中毒";
-    return s;
-  }
+  void ShowRoom() override { Shelf(); }
 
   void Header(const std::string& title) {
     page_->removeAllChildren();
@@ -57,13 +21,6 @@ class ShopScene final : public cocos2d::Scene {
         std::to_string(run_->floor() + 1) + " 层", 19, {455, 586}, palette::kMuted);
     uiutil::MakeLabel(page_, "铜钱 " + std::to_string(p.coins) + "    牌组 " +
         std::to_string(p.deck.size()), 22, {800, 586}, palette::kOrange);
-  }
-
-  void Button(const std::string& label, float x, float y, float width, bool enabled,
-              const std::function<void()>& action) {
-    auto b = uiutil::MakePanelButton(page_, label, {x, y}, width,
-        enabled ? palette::kPrimary : palette::kSecondary, action);
-    b->setEnabled(enabled);
   }
 
   void Shelf(const std::string& notice = "") {
@@ -102,8 +59,7 @@ class ShopScene final : public cocos2d::Scene {
         "离店后进入下一层") : notice, 19, {494, 102}, palette::kCyan);
     Button("离开雾市", 812, 102, 186, true, [this] {
       if (!run_->LeaveShop(ticket_)) return;
-      back_();
-      cocos2d::Director::getInstance()->popScene();
+      ReturnToMap();
     });
   }
 

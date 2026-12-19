@@ -36,11 +36,14 @@ struct BattlePayout {
 };
 BattlePayout PreviewPayout(const RunPlayer& player, NodeType type);
 
-// V1 消息没有层数字段，只能按原版配置解析。新版布局直接使用 map.size()。
-constexpr int kLegacyWidths[] = {3, 3, 3, 1};
-constexpr int kLegacyFloorCount = sizeof(kLegacyWidths) / sizeof(kLegacyWidths[0]);
+namespace tower {
+constexpr int quick_sources[] = {1, 2, 4, 5, 6, 9, 14, 15};
+constexpr int quick_levels = sizeof(quick_sources) / sizeof(quick_sources[0]);
+}  // namespace tower
 
 using TowerMap = std::vector<std::vector<MapNode>>;
+constexpr unsigned kTowerVersion = 1;
+constexpr unsigned kQuickSeed = 12345;
 TowerMap MakeFixedTower();
 // level 从 1 开始，recent 只传同类遭遇，按从旧到新排列。
 std::vector<std::string> TowerEnemyPool(int level, NodeType type,

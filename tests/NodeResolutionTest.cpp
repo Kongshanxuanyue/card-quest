@@ -24,7 +24,7 @@ void NoRewards(Run& run) {
 
 void CheckTower(bool win) {
   auto& run = Run::Get();
-  run.StartTowerRun(CharacterId::kWarrior, 12345);
+  run.StartTowerRun(CharacterId::kWarrior, 12345, Run::Layout::kFixed);
   const int path[] = {0, 1, 1, 1, 2, 1, 1, 1, 2, 2, 2, 1, 2, 2, 0};
   std::set<NodeType> types;
   Run::RoomTicket oldShop = 0;
@@ -78,7 +78,7 @@ void CheckRestart() {
   auto& run = Run::Get();
   Run::RoomTicket old = 0;
   for (int n = 0; n < 2; ++n) {
-    run.StartTowerRun(CharacterId::kWarrior, 7);
+    run.StartTowerRun(CharacterId::kWarrior, 7, Run::Layout::kFixed);
     CHECK(!run.chapter_finished() && run.floor() == 0 && run.visited_node(0) == -1);
     run.ChooseNode(0);
     run.EnsureReward();
@@ -90,7 +90,7 @@ void CheckRestart() {
     run.Reset();
     CHECK(!run.CompleteEvent(old) && run.players().empty() && run.last_seed() == 7);
   }
-  run.StartTowerRun(CharacterId::kWarrior, 7);
+  run.StartTowerRun(CharacterId::kWarrior, 7, Run::Layout::kFixed);
   run.ChooseNode(0);
   run.SetHp(0, 0);
   NoRewards(run);
@@ -101,7 +101,7 @@ void CheckCoop(bool win) {
   auto& run = Run::Get();
   run.NewCoopGame(CharacterId::kWarrior, 5);
   run.SetCharacter(1, CharacterId::kPoisoner);
-  for (int f = 0; f < 3; ++f) {
+  for (int f = 0; f < run.floor_count() - 1; ++f) {
     run.ChooseNode(0);
     run.SetHp(0, 0);
     run.SetHp(1, 20);
@@ -114,7 +114,7 @@ void CheckCoop(bool win) {
   CHECK(!run.chapter_finished());
   run.SetHp(1, win ? 5 : 0);
   NoRewards(run);
-  CHECK(run.chapter_finished() && run.floor() == 3 && run.visited_node(3) == (win ? 0 : -1));
+  CHECK(run.chapter_finished() && run.floor() == 7 && run.visited_node(7) == (win ? 0 : -1));
 }
 }  // namespace
 

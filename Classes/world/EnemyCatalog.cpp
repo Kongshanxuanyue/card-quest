@@ -46,6 +46,18 @@ const EnemyDef& GetEnemy(const std::string& id) {
   for (const auto& entry : catalog) {
     if (entry.enemy.id == id) return entry.enemy;
   }
+  // 战斗模块按 ID 获取只读定义。快速模式沿用相同意图，单独配置生命，不改变标准池。
+  if (id == "quick_mirror" || id == "quick_bell_lord") {
+    static const auto quickBoss = [](const std::string& base, int hp) {
+      auto def = GetEnemy(base);
+      def.id = "quick_" + base;
+      def.hp = hp;
+      return def;
+    };
+    static const auto mirror = quickBoss("mirror", 60);
+    static const auto lord = quickBoss("bell_lord", 82);
+    return id == mirror.id ? mirror : lord;
+  }
   static const EnemyDef unknown{"", "", 0, {}, ""};
   return unknown;
 }
@@ -70,16 +82,11 @@ std::vector<std::string> TowerEnemyPool(int level, NodeType type,
   return pool;
 }
 
-// V1 四层 MAP 的生成和解析仍共用旧候选表。
-
+// 联机 MAP 只传战斗节点。第七层沿用休息层之前的普通敌人池。
 std::vector<std::string> EnemyIdsForFloor(int floor) {
-  if (floor < 0 || floor >= kLegacyFloorCount) {
-    return {};
-  }
-  if (floor == kLegacyFloorCount - 1) {
-    return {"mirror"};
-  }
-  return {"slime", "thief"};
+  if (floor < 0 || floor >= tower::quick_levels) return {};
+  if (floor == tower::quick_levels - 1) return {"quick_mirror", "quick_bell_lord"};
+  return TowerEnemyPool(std::min(13, tower::quick_sources[floor]), NodeType::kBattle);
 }
 
 }  // namespace core

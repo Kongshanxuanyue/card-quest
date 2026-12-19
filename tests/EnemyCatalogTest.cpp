@@ -78,7 +78,7 @@ void CheckPools() {
 void CheckRun() {
   auto& run = Run::Get();
   for (unsigned seed = 1; seed <= 100; ++seed) {
-    run.StartTowerRun(CharacterId::kWarrior, seed);
+    run.StartTowerRun(CharacterId::kWarrior, seed, Run::Layout::kFixed);
     CHECK(run.SerializeMap().empty());
     std::set<std::string> seen;
     for (int index : {0, 0, 1, 2, 2, 2}) {

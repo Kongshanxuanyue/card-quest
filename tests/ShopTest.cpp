@@ -80,7 +80,7 @@ void CheckRun() {
   auto& run = Run::Get();
   run.NewGame(CharacterId::kWarrior, 42);
   const auto deck = run.players().front().deck;
-  auto trial = run.CreateTowerPreview();
+  auto trial = run.CreateTowerPreview(Run::Layout::kFixed);
   CHECK(trial && trial->AdvancePreview(0) && trial->AdvancePreview(0));
   trial->ChooseNode(0);
   const auto t = trial->room_ticket();
@@ -89,7 +89,7 @@ void CheckRun() {
   CHECK(trial->floor() == 2 && trial->LeaveShop(t) && trial->floor() == 3);
   CHECK(run.players()[0].coins == 30 && run.players()[0].deck == deck && run.floor() == 0);
 
-  run.StartTowerRun(CharacterId::kWarrior, 42);
+  run.StartTowerRun(CharacterId::kWarrior, 42, Run::Layout::kFixed);
   for (int f = 0; f < 2; ++f) {
     run.ChooseNode(0);
     run.EnsureReward();
@@ -109,7 +109,7 @@ void CheckRun() {
   run.ChooseNode(0);
   CHECK(run.shop(run.room_ticket()) && run.shop(run.room_ticket())->removal_price == 65);
   CHECK(!run.LeaveShop(ticket) && run.LeaveShop(run.room_ticket()) && run.floor() == 5);
-  run.StartTowerRun(CharacterId::kWarrior, 42);
+  run.StartTowerRun(CharacterId::kWarrior, 42, Run::Layout::kFixed);
   CHECK(run.players()[0].shop_removals == 0 && run.players()[0].coins == 30);
 }
 }  // namespace

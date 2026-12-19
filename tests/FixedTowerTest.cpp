@@ -113,9 +113,10 @@ void CheckEveryRoute(const TowerMap& map) {
   std::cout << "routes: " << edges << " allowed, " << blocked << " blocked\n";
 }
 
-void CheckLegacyLocks() {
+void CheckCoopLocks() {
   auto& run = Run::Get();
-  run.NewGame(CharacterId::kWarrior, 12345);
+  run.NewCoopGame(CharacterId::kWarrior, 12345);
+  run.SetCharacter(1, CharacterId::kPoisoner);
   run.ChooseNode(0);
   run.CancelFailedBattleStart();
   CHECK(run.CanEnterNode(1));
@@ -136,7 +137,7 @@ void CheckLegacyLocks() {
   CHECK(run.vote_node() == 1);
   run.SetVote(-1);
   CHECK(run.vote_node() == -1);
-  for (int f = 1; f < 3; ++f) {
+  for (int f = 1; f < run.floor_count() - 1; ++f) {
     run.ChooseNode(0);
     CHECK(!run.EnsureReward().empty());
     run.TakeReward(-1, -1);
@@ -144,7 +145,8 @@ void CheckLegacyLocks() {
   run.ChooseNode(0);
   CHECK(run.EnsureReward().empty() && run.RollLoot().empty());
   run.SetHp(0, 12);
-  CHECK(run.chapter_finished() && run.visited_node(3) == 0);
+  run.SetHp(1, 12);
+  CHECK(run.chapter_finished() && run.visited_node(7) == 0);
   run.SetVote(0);
   run.ChooseNode(0);
   CHECK(!run.CanEnterNode(0) && run.vote_node() == -1 && run.chosen_node() == -1);
@@ -156,7 +158,7 @@ void CheckIndependentPreview() {
   run.SetHp(0, 31);
   const auto before = run.SerializeMap();
   const auto deck = run.MakeSetups().front().deck;
-  auto preview = run.CreateTowerPreview();
+  auto preview = run.CreateTowerPreview(Run::Layout::kFixed);
   CHECK(preview && preview->floor_count() == 15);
   CHECK(preview->players().front().hp == 31);
   CHECK(!run.AdvancePreview(0));
@@ -180,9 +182,10 @@ void CheckIndependentPreview() {
 void CheckInvalidLayouts(const TowerMap& map) {
   auto& run = Run::Get();
   const auto role = CharacterId::kWarrior;
-  run.NewGame(role, 12345);
+  run.NewCoopGame(role, 12345);
+  run.SetCharacter(1, CharacterId::kPoisoner);
   const auto before = run.SerializeMap();
-  CHECK(run.floor_count() == 4 && !before.empty());
+  CHECK(run.floor_count() == 8 && !before.empty());
   auto reject = [&](const TowerMap& bad) {
     CHECK(!run.StartMapPreview(role, bad));
     CHECK(run.SerializeMap() == before);
@@ -218,7 +221,7 @@ int main() {
   CheckLayout(map);
   CheckPreview(map);
   CheckEveryRoute(map);
-  CheckLegacyLocks();
+  CheckCoopLocks();
   CheckIndependentPreview();
   CheckInvalidLayouts(map);
   std::cout << "PASS fixed tower\n";

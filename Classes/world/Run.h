@@ -18,6 +18,8 @@ namespace core {
 // B 内部类型，定义在 RunInternal.h
 struct RunPlayer;
 struct ShopStock;
+struct EventOffer;
+enum class EventAction;
 
 // 共享结构：战斗后的遗物奖励（卡牌奖励走 RollReward）
 struct LootDrop {
@@ -87,13 +89,18 @@ class Run {
 
   // ---- B 内部：只有地图场景用，可自由调整 ----
 
-  // 十五层单人逻辑入口，独立于四层 V1 和只读预览。
-  void StartTowerRun(CharacterId id, unsigned seed);
+  // 默认按种子生成，固定模板供已知路线的回归测试使用。
+  enum class Layout { kSeeded, kFixed, kQuick };
+  bool quick_mode() const;
+  int source_level() const;  // 当前节点采用的原版楼层规则，从 1 起算。
+  void StartTowerRun(CharacterId id, unsigned seed, Layout layout = Layout::kSeeded);
+  unsigned tower_version() const;
+  bool tower_fallback() const;
   // 离线预览。传入已走过的节点 ID，停在待选层；失败不替换当前局。
   bool StartMapPreview(CharacterId id, const std::vector<std::vector<MapNode>>& layout,
                        const std::vector<int>& visited_ids = {});
   // 界面预览使用独立实例，不写入当前冒险或发送联机消息。
-  std::unique_ptr<Run> CreateTowerPreview() const;
+  std::unique_ptr<Run> CreateTowerPreview(Layout layout = Layout::kSeeded) const;
   bool AdvancePreview(int index);
   int floor_count() const;
   const std::vector<std::vector<MapNode>>& map() const;
@@ -107,7 +114,9 @@ class Run {
   bool BuyShopItem(RoomTicket ticket, int index);
   bool RemoveShopCard(RoomTicket ticket, int index);
   bool LeaveShop(RoomTicket ticket);
-  bool CompleteEvent(RoomTicket ticket);
+  const EventOffer* event_offer(RoomTicket ticket) const;
+  bool ResolveEvent(RoomTicket ticket, EventAction action, int target = -1);
+  bool CompleteEvent(RoomTicket ticket);  // 免费离开
   bool ConfirmRest(RoomTicket ticket);
   bool chapter_finished() const;
   // 仅在创建战斗场景失败时撤销锁定，允许重新选路。

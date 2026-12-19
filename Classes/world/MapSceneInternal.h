@@ -19,8 +19,9 @@ class MapSceneBase : public cocos2d::Scene {
   void EnterBattle();
 
  private:
-  const Run& DisplayRun() const;
   void BindInput();
+  void ShowModes();
+  void StartMode(Run::Layout layout);
   void ScrollTo(float offset);
   void Locate();
   int NodeAt(cocos2d::Vec2 point, int& floor) const;
@@ -34,7 +35,6 @@ class MapSceneBase : public cocos2d::Scene {
   cocos2d::Node* board_ = nullptr;
   cocos2d::Node* thumb_ = nullptr;
   std::function<void()> enter_battle_;
-  std::unique_ptr<Run> preview_;
   bool client_ = false;
   bool leaving_ = false;
   int displayed_floor_ = -1;
