@@ -8,7 +8,9 @@
 #include "BattleInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
-#include "world/Run.h"
+#include "platform/CCFileUtils.h"
+#include "world/RunInternal.h"
+#include "world/Shop.h"
 
 namespace {
 int failures = 0;
@@ -22,10 +24,19 @@ void Check(bool ok, const char* message) {
 void CheckCards(const core::CharacterDef& role) {
   using namespace core;
   const auto pool = RewardCardIds(role.id);
+  const bool warrior = role.id == CharacterId::kWarrior;
+  const std::vector<int> starter = warrior ? std::vector<int>{1, 1, 1, 1, 2, 2, 2, 2, 3, 3}
+                                           : std::vector<int>{7, 7, 7, 8, 8, 8, 9, 9, 9, 10};
+  Check(role.deck == starter, "starting deck by character");
+  const std::set<int> expected = warrior ? std::set<int>{3, 4, 5, 6, 16, 18, 19, 20}
+                                         : std::set<int>{8, 9, 10, 11, 12, 13, 14, 15, 17};
   std::set<int> playable(pool.begin(), pool.end());
+  Check(playable == expected, "reward pool by character");
+  if (warrior) {
+    Check(GetCard(5).retain_block && GetCard(6).strength == 2 && GetCard(16).vulnerable == 2, "warden effects");
+  }
   Check(playable.size() == pool.size(), "duplicate reward");
   playable.insert(role.deck.begin(), role.deck.end());
-  Check(role.deck.size() == 10, "starting size");
   for (int id : playable) {
     Battle battle;
     battle.Setup({{role.id, role.name, 50, 50, {id}, {}}}, "slime", 41);
@@ -34,10 +45,92 @@ void CheckCards(const core::CharacterDef& role) {
     Check(battle.PlayCard(0, 0, &error), "unplayable card in pool");
   }
   const auto ids = CharacterCardIds(role.id);
+  Check(ids.size() == 10, "gallery size");
   for (int id : ids) {
-    Check(!CardEffectText(GetCard(id)).empty(), "card text");
-    Check(IsPlayableCard(id) == (playable.count(id) != 0), "gallery membership");
+    const auto& card = GetCard(id);
+    Check(card.id == id && !CardEffectText(card).empty(), "catalog entry");
+    Check(IsPlayableCard(id) && playable.count(id) != 0, "gallery membership");
+    Check(FindShopCard(card.name) == &card &&
+          FindShopCard(card.name + " · " + std::to_string(card.cost) + " 费") == &card &&
+          FindShopCard("购买「" + card.name + "」") == &card &&
+          FindShopCard("移除「" + card.name + "」") == &card, "shop card title");
   }
+}
+
+// 验证无效牌拦截和两名角色的组合出牌。
+void CheckCardMechanics() {
+  using namespace core;
+  Battle invalid;
+  invalid.Setup({{CharacterId::kPoisoner, "雾药师", 50, 50, {999}, {}}}, "slime", 12);
+  invalid.Start();
+  std::string error;
+  const auto before = invalid.Serialize();
+  Check(!invalid.PlayCard(0, 0, &error) && before == invalid.Serialize(), "invalid card must not play");
+  Battle client;
+  Check(!client.ApplySnapshot(before), "invalid card in hand snapshot");
+
+  auto play_id = [](Battle& b, int id) {
+    const auto& hand = b.GetPlayer(0)->hand();
+    for (int i = 0; i < static_cast<int>(hand.size()); ++i) {
+      if (hand[i] == id) return b.PlayCard(0, i, nullptr);
+    }
+    return false;
+  };
+
+  Check(GetCard(13).type == CardType::kSkill && GetCard(15).type == CardType::kSkill &&
+        GetCard(14).type == CardType::kAttack && GetCard(16).type == CardType::kAttack &&
+        GetCard(17).type == CardType::kAttack, "card types for mirror intent");
+  Check(RewardDirectionText(13).find("抽牌") != std::string::npos &&
+        RewardDirectionText(15).find("盾") != std::string::npos, "poison reward labels");
+
+  // 六张牌首抽五张，两种牌都在手，牌堆刚好留一张给续毒抽取。
+  Battle poison;
+  poison.Setup({{CharacterId::kPoisoner, "雾药师", 50, 50, {13, 13, 13, 15, 15, 15}, {}}}, "slime", 41);
+  poison.Start();
+  const auto* player = poison.GetPlayer(0);
+  Check(play_id(poison, 13) && player->hand().size() == 5 && player->DrawPileCount() == 0 &&
+        player->energy() == 2 && poison.GetEnemy()->poison() == 2, "poison and draw");
+  Check(play_id(poison, 15) && player->block() == 5 && player->energy() == 1 &&
+        poison.GetEnemy()->poison() == 4, "poison and block");
+
+  Battle warden;
+  warden.Setup({{CharacterId::kWarrior, "守钟人", 50, 50, {16, 1}, {}}}, "slime", 41);
+  warden.Start();
+  Check(play_id(warden, 16) && warden.GetEnemy()->vulnerable() == 2 &&
+        warden.GetEnemy()->hp() == 25, "armor break vulnerable");
+  Check(play_id(warden, 1) && warden.GetEnemy()->hp() == 16, "vulnerable bonus damage");
+  Check(client.ApplySnapshot(warden.Serialize()) &&
+        client.GetEnemy()->vulnerable() == 2, "vulnerable snapshot");
+
+  // 聚气让本回合能量从 3 变为 4，刚好够紧弦、卸甲锤和破阵连锤。
+  Battle combo;
+  combo.Setup({{CharacterId::kWarrior, "守钟人", 50, 50, {18, 6, 16, 20, 18}, {}}}, "mirror", 41);
+  combo.Start();
+  const auto* hero = combo.GetPlayer(0);
+  Check(play_id(combo, 18) && hero->energy() == 4 && hero->block() == 2, "energy gain and block");
+  Check(client.ApplySnapshot(combo.Serialize()) && client.GetPlayer(0)->energy() == 4,
+        "extra energy snapshot");
+  Check(play_id(combo, 6) && play_id(combo, 16) && hero->energy() == 2, "set up triple hit");
+  const int hp = combo.GetEnemy()->hp();
+  // 每击先加 2 力量，再算易伤，三击共 9 × 3 点。
+  Check(play_id(combo, 20) && hero->energy() == 0 && hp - combo.GetEnemy()->hp() == 27,
+        "strength and vulnerable on each hit");
+  Check(play_id(combo, 18) && hero->energy() == 1, "zero cost at zero energy");
+
+  Battle patrol;
+  patrol.Setup({{CharacterId::kWarrior, "守钟人", 50, 50, {19, 19, 19, 19, 19, 19}, {}}}, "slime", 41);
+  patrol.Start();
+  const auto* guard = patrol.GetPlayer(0);
+  Check(play_id(patrol, 19) && guard->energy() == 2 && guard->block() == 4 &&
+        guard->hand().size() == 5 && guard->DrawPileCount() == 0, "patrol block and draw");
+
+  Battle herbalist;
+  herbalist.Setup({{CharacterId::kPoisoner, "雾药师", 50, 50, {17, 14}, {}}}, "slime", 41);
+  herbalist.Start();
+  Check(play_id(herbalist, 17) && herbalist.GetPlayer(0)->energy() == 3 &&
+        herbalist.GetEnemy()->poison() == 1 && herbalist.GetEnemy()->hp() == 26, "poison needle energy");
+  Check(play_id(herbalist, 14) && herbalist.GetPlayer(0)->energy() == 1 &&
+        herbalist.GetEnemy()->poison() == 0 && herbalist.GetEnemy()->hp() == 16, "fierce catalyze");
 }
 
 // 对照主机的真实快照，确认客户端看到同一手牌、毒层、回合和生命。
@@ -61,9 +154,12 @@ void CheckRun() {
   using namespace core;
   auto& run = Run::Get();
   for (unsigned seed = 1; seed <= 100; ++seed) {
-    run.NewCoopGame(CharacterId::kWarrior, seed);
-    run.SetCharacter(1, CharacterId::kPoisoner);
-    for (int floor = 0; floor < 3; ++floor) {
+    // 房主可以选任一角色，卡牌与遗物归属应当跟随角色。
+    CharacterId roles[] = {CharacterId::kWarrior, CharacterId::kPoisoner};
+    if (seed % 2 == 0) std::swap(roles[0], roles[1]);
+    run.NewCoopGame(roles[0], seed);
+    run.SetCharacter(1, roles[1]);
+    for (int floor = 0; floor < tower::quick_levels - 1; ++floor) {
       run.ChooseNode(1);
       const auto cards = run.EnsureReward();
       const auto loot = run.RollLoot();
@@ -71,26 +167,115 @@ void CheckRun() {
         Check(false, "reward seats");
         return;
       }
-      Check(cards[0].size() == 2 && cards[1].size() == 3 && cards == run.EnsureReward(), "reward layout");
-      for (const auto& seat : cards) {
-        for (int id : seat) Check(IsPlayableCard(id), "inactive reward");
+      Check(cards == run.EnsureReward(), "reward order");
+      for (int seat = 0; seat < 2; ++seat) {
+        const auto pool = RewardCardIds(roles[seat]);
+        const auto& offers = cards[seat];
+        const std::set<int> unique(offers.begin(), offers.end());
+        Check(offers.size() == 3 && unique.size() == 3, "three choices");
+        for (int id : offers) Check(std::count(pool.begin(), pool.end(), id) == 1, "card owner");
+        // 普通战只给铜钱。反复打开或确认奖励都不能重复入账。
+        const auto& player = run.players()[seat];
+        Check(loot[seat].relic.empty() && player.relics.empty(), "normal battle relic");
+        Check(player.coins == kStartingCoins + (floor + 1) * kBattleCoins, "battle coins");
       }
-      Check(loot[0].relic == "herb_pouch" &&
-            (loot[1].relic == "herb_pouch" || loot[1].relic == "dropper"), "relic pool");
       run.TakeReward(0, -1);
+      run.TakeReward(0, -1);  // 重复确认不能再次加牌或推进楼层。
     }
     const auto seats = run.MakeSetups();
-    Check(run.boss_floor() && seats[0].deck.size() == 13 && seats[1].deck.size() == 10, "pick and skip");
+    Check(run.boss_floor() && seats.size() == 2 &&
+          seats[0].deck.size() == static_cast<std::size_t>(10 + tower::quick_levels - 1) &&
+          seats[1].deck.size() == 10, "pick and skip");
+    run.ChooseNode(0);
+    const auto& boss = run.CurrentEnemy().enemy_id;
+    Check(boss == "quick_mirror" || boss == "quick_bell_lord", "cooperative boss");
+    Check(run.EnsureReward().empty() && run.RollLoot().empty(), "no boss card or loot");
+    run.SetHp(0, 1);
+    Check(!run.chapter_finished(), "wait for second seat");
+    run.SetHp(1, 1);
+    Check(run.chapter_finished(), "boss settlement");
   }
+  run.NewGame(CharacterId::kWarrior, 7);
+  Check(run.floor_count() == 15 && !run.quick_mode(), "seeded 15-floor solo");
   run.Reset();
+}
+
+// 精英战和商店共用未持有的遗物池。两名角色合起来应能拿到全部遗物。
+void CheckRelics() {
+  using namespace core;
+  for (const auto& role : Characters()) {
+    RunPlayer player;
+    player.id = role.id;
+    const auto payout = PreviewPayout(player, room::kElite);
+    Check(payout.coins == kEliteCoins, "elite coins");
+    for (const auto& relic : Relics()) {
+      const bool allowed = relic.owner == kRelicUniversal || relic.owner == static_cast<int>(role.id);
+      Check(std::count(payout.relic_ids.begin(), payout.relic_ids.end(), relic.id) == (allowed ? 1 : 0),
+            "elite relic pool");
+    }
+
+    // 钱够买两次也不能重复购买，已持有的遗物不再出现在精英奖励中。
+    auto shop = ShopStock::Open(player, 42, 6);
+    const int index = static_cast<int>(shop.items.size()) - 1;
+    player.coins = 160;
+    Check(shop.Buy(player, index) && !shop.Buy(player, index) && player.coins == 80, "shop relic purchase");
+    const auto remaining = PreviewPayout(player, room::kElite);
+    Check(player.relics.size() == 1 && remaining.relic_ids.size() + 1 == payout.relic_ids.size() &&
+          std::count(remaining.relic_ids.begin(), remaining.relic_ids.end(), player.relics.front()) == 0,
+          "owned relic excluded");
+    player.relics = payout.relic_ids;
+    const auto full = PreviewPayout(player, room::kElite);
+    Check(full.relic_ids.empty() && full.coins == kEliteCoins + kRelicReplacementCoins,
+          "all relics owned");
+  }
+}
+
+// 核对跨模块敌人表、卡牌、遗物与美术字体资源一一对应。
+void CheckAssetsAndEnemies() {
+  using namespace core;
+  auto* files = cocos2d::FileUtils::getInstance();
+  for (const auto& role : Characters()) {
+    for (int id : CharacterCardIds(role.id)) {
+      Check(files->isFileExist(CardArtPath(id)), "missing card art");
+    }
+  }
+  for (const auto& relic : Relics()) {
+    Check(!FindShopCard(relic.name), "relic description");
+    Check(files->isFileExist("ui/relics/" + relic.id + ".jpg"), "missing relic art");
+  }
+  for (int floor = 0; floor < tower::quick_levels; ++floor) {
+    const auto pool = EnemyIdsForFloor(floor);
+    Check(!pool.empty(), "empty floor enemy pool");
+    for (const auto& id : pool) {
+      const auto& enemy = GetEnemy(id);
+      Check(enemy.id == id && !enemy.name.empty() && enemy.hp > 0 && !enemy.pattern.empty(),
+            "floor enemy definition");
+    }
+  }
+  for (const char* id : {"slime", "thief", "lantern", "watchman", "rust_doll", "silent_actor",
+                         "chain_beast", "bronze_guard", "bell_envoy", "jailer", "mirror", "bell_lord"}) {
+    const auto& enemy = GetEnemy(id);
+    Check(enemy.id == id && !enemy.name.empty() && enemy.hp > 0 && !enemy.pattern.empty(), "enemy definition");
+    Check(files->isFileExist("ui/" + enemy.id + ".jpg"), "missing enemy portrait");
+  }
+  for (const char* ui_asset : {"ui/warden.jpg", "ui/herbalist.jpg", "ui/belfry.jpg",
+                               "ui/belfry-frost.jpg", "ui/crest.jpg", "ui/bell.jpg",
+                               "ui/round.png", "ui/edge.png", "ui/glint.png",
+                               "ui/fonts/SourceHanSansCN-Medium.otf",
+                               "ui/fonts/SourceHanSerifCN-Bold.otf"}) {
+    Check(files->isFileExist(ui_asset), "missing core ui asset");
+  }
 }
 }  // 匿名命名空间
 
 int main() {
   for (const auto& role : core::Characters()) CheckCards(role);
-  Check(core::Relics().size() == 2 && core::AllRelics().size() == 8, "relic catalog");
+  Check(core::Relics().size() == 8, "relic catalog");
+  CheckRelics();
+  CheckAssetsAndEnemies();
+  CheckCardMechanics();
   CheckBattle();
   CheckRun();
-  if (!failures) std::puts("PASS cards, relics, battle snapshots and 100 chapter seeds");
+  if (!failures) std::puts("PASS 20 cards, 8 relics, 12 enemies, battle snapshots and 100 chapter seeds");
   return failures ? 1 : 0;
 }

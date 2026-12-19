@@ -1,80 +1,38 @@
 #include <cstdlib>
 
 #include "cocos2d.h"
-#include "BattleFlow.h"
-#include "content/Content.h"
-#include "framework/Gallery.h"
-#include "framework/GamePalette.h"
+#include "framework/MainMenu.h"
 #include "framework/RewardScene.h"
-#include "framework/SceneUtil.h"
-#include "framework/SceneUtilInternal.h"
 #include "network/LobbyScene.h"
-#include "world/Run.h"
+#include "network/NetCommon.h"
+#include "network/NetSession.h"
+#include "network/NetStatusOverlay.h"
+#include "world/MenuScenes.h"
 #ifdef _WIN32
+#include <tchar.h>
 #include "platform/win32/CCUtils-win32.h"
 #endif
 
 namespace {
 using namespace cocos2d;
-using namespace palette;
 
-void StyleLobby(Scene* scene) {
-  // 中央给建房、选人和准备按钮，两侧展示角色定位。
-  // 直接装饰大厅的底层，避免整屏背景覆盖建房按钮。
-  LayerColor* background = nullptr;
-  for (auto child : scene->getChildren()) {
-    background = dynamic_cast<LayerColor*>(child);
-    if (background) break;
-  }
-  if (!background || background->getChildByName("lobby-panel")) return;
-  uiutil::PageGround(background);
-  uiutil::Surface(background, {552, 412}, {480, 305}, kPanel, 28, true)->setName("lobby-panel");
-  for (const auto& role : core::Characters()) {
-    const bool warrior = role.id == core::CharacterId::kWarrior;
-    const float x = warrior ? 105.f : 855.f;
-    uiutil::RoundedArt(background, warrior ? "ui/warden.jpg" : "ui/herbalist.jpg",
-                       {154, 204}, {x, 353}, 22);
-    uiutil::MakeTitle(background, role.name, 24, {x, 222}, kText);
-    uiutil::MakeLabel(background, warrior ? "护盾 · 连击" : "叠毒 · 引爆", 16, {x, 184}, kCyan);
-  }
-  uiutil::MakeLabel(scene, "同机可直接加入。局域网请先用退格键清空地址，再输入房主的 IPv4 地址。",
-                    16, {480, 62}, kMuted);
-}
-
-// 地图负责选路。界面只添加插画与查看牌组的操作，返回地图时不重复创建。
 void StyleScene(Scene* scene) {
-  if (scene->getChildByName("hero-hud")) {
-    uiutil::ClearRewardChoice();
+  const bool lobby = dynamic_cast<LobbyScene*>(scene) != nullptr;
+  if (lobby) DecorateLobby(scene);
+  if (lobby || scene->getChildByName("hero-hud")) uiutil::ClearRewardChoice();
+
+  // 大厅自带提示层。进入冒险后交给 Director 显示，重绘手牌时不会被清除。
+  auto director = Director::getInstance();
+  if (lobby || !net::NetSession::Get().Started() || scene->getName() == "result") {
+    director->setNotificationNode(nullptr);
     return;
   }
-  if (dynamic_cast<LobbyScene*>(scene)) {
-    uiutil::ClearRewardChoice();
-    StyleLobby(scene);
-    return;
-  }
-  for (auto root : scene->getChildren()) {
-    if (root->getChildByName("map-art")) return;
-    bool is_map = false;
-    for (auto child : root->getChildren()) {
-      auto label = dynamic_cast<Label*>(child);
-      if (label && label->getString() == "冒险地图") is_map = true;
-    }
-    if (!is_map) continue;
-    uiutil::DecorateMap(root);
-    const auto players = core::Run::Get().MakeSetups();
-    if (players.size() != 1) return;
-    const auto& player = players.front();
-    uiutil::MakePanelButton(root, "退出", {370, 598}, 86, kSecondary, [] {
-      core::Run::Get().Reset();
-      Director::getInstance()->popScene();
-    });
-    uiutil::MakePanelButton(root, "本局牌组", {488, 598}, 128, kSecondary, [deck = player.deck] {
-      Director::getInstance()->pushScene(uiutil::CreateDeckScene(deck));
-    });
-    uiutil::MakeLeftLabel(root, "牌组  " + std::to_string(player.deck.size()) +
-                          "    遗物  " + std::to_string(player.relics.size()), 17, 572, 598, kCyan);
-    return;
-  }
+  if (!director->getNotificationNode()) director->setNotificationNode(NetStatusOverlay::create());
+  auto status = director->getNotificationNode();
+  // 地图提示放在队伍信息下方。战斗和奖励页用顶部的空位。
+  const bool map = scene->getChildByName("map-root") != nullptr;
+  status->setScale(map ? 1.f : .85f);
+  status->setPosition(map ? Vec2(0, 488) : Vec2(72, 588));
 }
 
 class CardQuestApp final : public Application {
@@ -93,9 +51,9 @@ class CardQuestApp final : public Application {
     if (!view) return false;
     director->setOpenGLView(view);
     view->setDesignResolutionSize(960, 640, ResolutionPolicy::SHOW_ALL);
-    auto menu = core::CreateAdventureMenu(
-        [] { Director::getInstance()->pushScene(uiutil::CreateCardGallery()); },
-        [] { Director::getInstance()->pushScene(uiutil::CreateRelicGallery()); });
+    // 大厅首次显示就要查询本机地址，须先初始化 Windows 网络库。
+    if (!net::NetInit()) CCLOG("网络初始化失败，仍可进行单人冒险");
+    auto menu = MenuScenes::createScene();
     if (!menu) return false;
     director->getEventDispatcher()->addCustomEventListener(Director::EVENT_AFTER_SET_NEXT_SCENE,
         [director](EventCustom*) { StyleScene(director->getRunningScene()); });
@@ -105,9 +63,19 @@ class CardQuestApp final : public Application {
   void applicationDidEnterBackground() override { Director::getInstance()->stopAnimation(); }
   void applicationWillEnterForeground() override { Director::getInstance()->startAnimation(); }
 };
-}  // 匿名命名空间
 
-int main() {
+int RunApp() {
   CardQuestApp app;
   return app.run();
+}
+}  // 匿名命名空间
+
+#ifdef _WIN32
+int APIENTRY _tWinMain(HINSTANCE, HINSTANCE, LPTSTR, int) {
+  return RunApp();
+}
+#endif
+
+int main() {
+  return RunApp();
 }

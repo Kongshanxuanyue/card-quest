@@ -31,18 +31,27 @@ endfunction()
 resolve_module(battle content battle BattleFlow.cpp)
 resolve_module(world world run-map EnemyCatalog.cpp)
 resolve_module(net network net-lobby LobbyScene.cpp)
+
 set(ui "${classes}/framework")
 set(rules "${classes}/content/Content.cpp" "${battle}/Battle.cpp" "${battle}/BattleDeck.cpp"
     "${world}/Run.cpp" "${world}/EnemyCatalog.cpp")
 
 add_executable(CardQuest main.cpp ${rules}
     "${battle}/BattleFlow.cpp" "${battle}/BattleScene.cpp" "${world}/MapScene.cpp"
-    "${net}/LobbyScene.cpp" "${net}/MapNet.cpp" "${net}/BattleNet.cpp" "${net}/RewardNet.cpp"
+    "${world}/MapSceneNet.cpp" "${world}/MenuScenes.cpp"
+    "${net}/LobbyScene.cpp" "${net}/Discovery.cpp" "${net}/NetStatusOverlay.cpp" "${net}/Protocol.cpp"
+    "${net}/MapNet.cpp" "${net}/BattleNet.cpp" "${net}/RewardNet.cpp"
     "${net}/NetSession.cpp" "${net}/NetCommon.cpp" "${net}/NetClient.cpp" "${net}/NetHost.cpp"
     "${ui}/MainMenu.cpp" "${ui}/RewardScene.cpp" "${ui}/SceneUtil.cpp" "${ui}/Gallery.cpp")
 add_executable(ContentCheck EXCLUDE_FROM_ALL tests/ContentCheck.cpp ${rules})
 if(WIN32)
     target_link_libraries(CardQuest PRIVATE ws2_32)
+    # 单独构建检查程序时，主游戏的运行库复制任务不会执行。
+    if(runtime_libraries)
+        add_custom_command(TARGET ContentCheck POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${runtime_libraries}
+                    "$<TARGET_FILE_DIR:ContentCheck>" VERBATIM)
+    endif()
 endif()
 
 set(output "${CMAKE_BINARY_DIR}/game")
@@ -64,4 +73,5 @@ add_custom_target(CardQuestAssets
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${root}/Resources/ui" "${output}/$<CONFIG>/Resources/ui"
     VERBATIM)
 add_dependencies(CardQuest CardQuestAssets)
-add_dependencies(ContentCheck CardQuest)
+# 内容检查只需要战斗、冒险规则和资源，可以单独运行。
+add_dependencies(ContentCheck CardQuestAssets)

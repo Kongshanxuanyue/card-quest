@@ -7,13 +7,11 @@
 
 namespace core {
 struct CardDef;
-struct RelicDef;
 
-// 图鉴展示完整设计，冒险通过 RewardCardIds 和 Relics 取得可发放的内容。
+// 图鉴与战斗共用同一份卡表，冒险通过起始牌组、RewardCardIds 和 Relics 发放内容。
 std::vector<int> CharacterCardIds(CharacterId role);
 bool IsPlayableCard(int id);
-const std::vector<RelicDef>& AllRelics();
-bool IsDropRelic(const RelicDef& relic);
+const CardDef* FindShopCard(const std::string& title);
 std::string CardArtPath(int id);
 std::string CardEffectText(const CardDef& card);
 std::string CardSourceText(int id);

@@ -1,5 +1,6 @@
 #include "MainMenu.h"
 
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "SceneUtilInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
+#include "network/NetSession.h"
 #include "world/Run.h"
 
 namespace {
@@ -40,7 +42,7 @@ Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSo
              {294, 306}, {221, 327}, 22);
   MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
   MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
-  const auto style = warden ? "用架盾抵挡攻击，用撞钟步攻守兼备。" : "叠加中毒，或用催化提前引爆。";
+  const auto style = warden ? "聚气增加能量，配合力量与易伤打出连击。" : "叠加中毒并过牌回能，用催化引爆毒层。";
   MakeLeftLabel(pane, style, 18, 404, 378, kText);
   MakePanel(pane, {469, 1}, {638, 347}, kLine);
   DeckList(pane, role, 405, 315, 460);
@@ -59,7 +61,7 @@ Scene* CharacterSelect(const StartSolo& start) {
   MakePanel(scene, {960, 640}, {480, 320}, {8, 19, 30, 165});
   BackButton(scene, [] { Director::getInstance()->popScene(); });
   MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
-  MakeLeftLabel(scene, "沿地图选路，战后选牌或跳过。带着剩余生命和遗物挑战首领。", 17, 48, 544, kMuted);
+  MakeLeftLabel(scene, "沿随机路线攀登十五层钟楼，经历战斗、精英、事件、歇脚与雾市；也可在地图切换八层快速模式。", 17, 48, 544, kMuted);
   auto warrior = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start);
   auto herbalist = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start);
   herbalist->setVisible(false);
@@ -134,6 +136,24 @@ class MenuDock final : public Node {
     highlighted_ = button;
   }
 };
+
+void StyleLobbyItem(MenuItemLabel* item) {
+  auto label = dynamic_cast<Label*>(item->getLabel());
+  if (!label) return;
+  // 搜索时房间名为空，按标签预留的尺寸设置点击范围。
+  if (item->getContentSize().width == 0) item->setContentSize(label->getDimensions());
+
+  // 连接中断时停用准备和开始按钮。是否已准备由大厅判断。
+  if (label->getString() != "开始章节" && label->getString() != "准备") return;
+  item->setCascadeOpacityEnabled(true);
+  item->schedule([item](float) {
+    if (!item->isVisible()) return;
+    const bool online = net::NetSession::Get().State() == net::NetSession::LinkState::kConnected;
+    if (online == item->isEnabled()) return;
+    item->setEnabled(online);
+    item->setOpacity(online ? 255 : 114);
+  }, "lobby-connection");
+}
 }  // 匿名命名空间
 
 // 单人选角和图鉴叠放在主菜单上，返回时保留入口的选中状态。
@@ -165,4 +185,41 @@ cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_cards, const St
   if (!ready) MakeLeftLabel(scene, "无法读取初始牌组，请检查 cards/cards.json", 16, 60, 155, kOrange);
   Reveal(dock, 14);
   return scene;
+}
+
+void DecorateLobby(cocos2d::Scene* scene) {
+  // 只处理大厅根节点的控件，房间列表和连接逻辑仍由大厅管理。
+  LayerColor* background = nullptr;
+  for (auto child : scene->getChildren()) {
+    if (auto layer = dynamic_cast<LayerColor*>(child)) background = layer;
+  }
+  if (!background || background->getChildByName("lobby-panel")) return;
+  for (auto child : scene->getChildren()) {
+    if (auto label = dynamic_cast<Label*>(child)) {
+      if (label->getPositionY() >= 515 || std::abs(label->getPositionX() - 480) >= 10) continue;
+      label->enableWrap(false);
+      label->setDimensions(424, 28);
+      label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
+      label->setOverflow(Label::Overflow::SHRINK);
+    }
+    if (auto menu = dynamic_cast<Menu*>(child)) {
+      for (auto node : menu->getChildren()) {
+        if (auto item = dynamic_cast<MenuItemLabel*>(node)) StyleLobbyItem(item);
+      }
+    }
+  }
+  PageGround(background);
+  Surface(background, {456, 414}, {480, 308}, kPanel, 26, true)->setName("lobby-panel");
+  MakeLeftLabel(background, "加入方式", 21, 744, 468, kCyan);
+  MakeLeftLabel(background, "同机双开可直接加入。", 16, 744, 425, kText);
+  MakeLeftLabel(background, "局域网可点选左侧房间，\n或用退格键清空地址，\n输入房主的 IPv4 地址。",
+                16, 744, 368, kMuted, {199, 80});
+  for (const auto& role : core::Characters()) {
+    const bool warrior = role.id == core::CharacterId::kWarrior;
+    const float x = warrior ? 126.f : 834.f;
+    RoundedArt(background, warrior ? "ui/warden.jpg" : "ui/herbalist.jpg",
+               {194, 134}, {x, 231}, 20, true);
+    MakeTitle(background, role.name, 22, {x, 140}, kText);
+    MakeLabel(background, warrior ? "留盾 · 易伤 · 连击" : "叠毒 · 催化 · 回能", 16, {x, 109}, kCyan);
+  }
 }

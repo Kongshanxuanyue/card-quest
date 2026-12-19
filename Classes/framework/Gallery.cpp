@@ -18,7 +18,6 @@ Scene* Gallery(const std::string& title) {
   PageGround(scene);
   BackButton(scene, [] { Director::getInstance()->popScene(); });
   MakeLeftLabel(scene, title, 35, 96, 595, kText);
-  MakeLeftLabel(scene, "标有「仅图鉴」的内容不会进入冒险。", 17, 46, 536, kMuted);
   return scene;
 }
 
@@ -61,6 +60,7 @@ void ShowCards(Node* page, core::CharacterId role) {
 
 Scene* CreateCardGallery() {
   auto scene = Gallery("卡牌图鉴");
+  MakeLeftLabel(scene, "切换角色查看初始牌组与战后奖励卡池。", 17, 46, 536, kMuted);
   auto page = Node::create();
   scene->addChild(page);
   const auto role = core::CharacterId::kWarrior;
@@ -71,23 +71,20 @@ Scene* CreateCardGallery() {
 
 Scene* CreateRelicGallery() {
   auto scene = Gallery("遗物图鉴");
-  const auto& relics = core::AllRelics();
+  MakeLeftLabel(scene, "单人冒险可通过精英战与雾市获取遗物（不重复获取，集齐后改奖铜钱）。专属遗物只对对应角色开放。", 17, 46, 536, kMuted);
+  const auto& relics = core::Relics();
   for (size_t i = 0; i < relics.size(); ++i) {
     const auto& relic = relics[i];
-    const bool active = core::IsDropRelic(relic);
-    std::string owner = "仅图鉴";
-    if (active) {
-      owner = "通用";
-      if (relic.owner != core::kRelicUniversal) {
-        owner = core::CharacterName(static_cast<core::CharacterId>(relic.owner)) + "专属";
-      }
+    std::string owner = "通用";
+    if (relic.owner != core::kRelicUniversal) {
+      owner = core::CharacterName(static_cast<core::CharacterId>(relic.owner)) + "专属";
     }
     const float x = i % 2 ? 491.f : 42.f;
     const float y = 451.f - 116.f * (i / 2);
     Surface(scene, {427, 103}, {x + 213.5f, y}, kPanel, 18, true);
     RoundedArt(scene, "ui/relics/" + relic.id + ".jpg", {76, 76}, {x + 52, y}, 14);
     MakeLeftLabel(scene, relic.name, 24, x + 105, y + 23, kText);
-    auto label = MakeLabel(scene, owner, 16, {x + 408, y + 22}, active ? kCyan : kMuted);
+    auto label = MakeLabel(scene, owner, 16, {x + 408, y + 22}, kCyan);
     label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_RIGHT);
     MakeLeftLabel(scene, relic.desc, 16, x + 105, y - 14, kMuted, {306, 46});
   }

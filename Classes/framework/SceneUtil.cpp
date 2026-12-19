@@ -1,6 +1,7 @@
 #include "SceneUtil.h"
 
 #include <algorithm>
+#include <map>
 #include "ui/UIScale9Sprite.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include "SceneUtilInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
+#include "world/ShopScene.h"
 
 namespace uiutil {
 using namespace cocos2d;
@@ -56,18 +58,23 @@ void ClipArt(Node* parent, Sprite* art, Size size, Vec2 center, float radius) {
   clip->addChild(art);
 }
 
-// 地图和战斗只提供显示名。敌人图片用敌人表的编号，避免在多个界面重复写名字。
-std::string EnemyArtId(const std::string& text, bool route = false) {
-  for (const auto* id : {"slime", "thief", "mirror"}) {
-    const auto& name = core::GetEnemy(id).name;
-    if (name.empty()) continue;
-    if (text == name) return id;
-    if (route && text.find(name) != std::string::npos) return id;
+// 战斗面板只传入显示名，按已有的敌人头像资源反查共享敌人表建立索引。
+std::map<std::string, std::string> PortraitIds() {
+  std::map<std::string, std::string> ids;
+  ids[core::CharacterName(core::CharacterId::kWarrior)] = "warden";
+  ids[core::CharacterName(core::CharacterId::kPoisoner)] = "herbalist";
+  for (const char* id : {"slime", "thief", "lantern", "watchman", "rust_doll", "silent_actor",
+                         "chain_beast", "bronze_guard", "bell_envoy", "jailer", "mirror", "bell_lord"}) {
+    const auto& enemy = core::GetEnemy(id);
+    if (!enemy.name.empty()) ids[enemy.name] = id;
   }
-  return {};
+  return ids;
 }
 
-void Portrait(Node* parent, const std::string& id, float edge, Vec2 center) {
+void Portrait(Node* parent, const std::string& name, float edge, Vec2 center) {
+  static const auto ids = PortraitIds();
+  const auto it = ids.find(name);
+  const std::string id = it == ids.end() ? "crest" : it->second;
   auto art = Sprite::create("ui/" + id + ".jpg");
   if (!art) return;
   SmoothArt(art);
@@ -103,12 +110,19 @@ class PressItem final : public MenuItemLabel {
     outline_->setVisible(false);
     addChild(outline_);
 
+    // 队友出牌会重建手牌。记住鼠标的场景坐标，新牌排好后重新命中一次。
+    static Vec2 cursor(-1, -1);
+    auto refresh = [this, size] {
+      SetHover(Rect(0, 0, size.width, size.height).containsPoint(convertToNodeSpace(cursor)));
+    };
     auto mouse = EventListenerMouse::create();
-    mouse->onMouseMove = [this, size](EventMouse* e) {
-      const auto point = convertToNodeSpace({e->getCursorX(), e->getCursorY()});
-      SetHover(Rect(0, 0, size.width, size.height).containsPoint(point));
+    mouse->onMouseMove = [refresh](EventMouse* e) {
+      cursor.set(e->getCursorX(), e->getCursorY());
+      refresh();
     };
     getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, this);
+    if (isRunning()) scheduleOnce([refresh](float) { refresh(); }, 0, "card-hover");
+    else cursor.set(-1, -1);  // 初次进入场景，不沿用上一场的鼠标位置。
   }
 
   void selected() override {
@@ -289,21 +303,10 @@ void Belfry(Node* parent, Vec2 center, float scale, unsigned char opacity) {
   parent->addChild(art);
 }
 
-// 头像和文字共用地图节点的中心，不改动选路按钮的点击区域。
+// 地图负责节点、图例和选路。背景不显示具体敌人。
 void DecorateMap(Node* root) {
-  auto icons = Node::create();
-  for (auto node : root->getChildren()) {
-    if (auto sky = dynamic_cast<LayerGradient*>(node)) Belfry(sky, {480, 320}, 1, 70);
-    auto label = dynamic_cast<Label*>(node);
-    if (!label) continue;
-    const auto id = EnemyArtId(label->getString());
-    if (id.empty()) continue;
-    const auto center = label->getPosition();
-    label->setPositionX(center.x - 11);
-    if (label->getContentSize().width > 50) label->setScale(50 / label->getContentSize().width);
-    Portrait(icons, id, 30, center + Vec2(33, 0));
-  }
-  root->addChild(icons, 0, "map-art");
+  root->setName("map-root");
+  Belfry(root, {480, 320}, 1, 70);
 }
 
 void PageGround(Node* parent) {
@@ -327,21 +330,35 @@ void BackButton(Node* parent, const std::function<void()>& action) {
 
 Label* MakeLabel(Node* parent, const std::string& text, int size,
                  const Vec2& position, const Color3B& color) {
-  auto label = GameLabel(text, size, size >= 28);
+  // 雾市和事件选牌先画标题再画说明，只有说明行使用卡表，读完即清除标记。
+  auto shop_card = parent->getChildByName("shop-card");
+  const bool shop_detail = shop_card && (color == palette::kText || color == palette::kMuted);
+  auto event_card = shop_detail ? nullptr : parent->getChildByName("event-card");
+  const bool event_detail = event_card && color == palette::kCyan;
+  const auto shown = shop_detail ? core::CardEffectText(core::GetCard(shop_card->getTag()))
+                   : event_detail ? core::CardEffectText(core::GetCard(event_card->getTag()))
+                   : text;
+  auto label = GameLabel(shown, size, size >= 28);
+  if (shop_detail) shop_card->setName("");
+  if (event_detail) {
+    event_card->setName("");
+    label->setDimensions(186, 54);
+    label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
+    label->setOverflow(Label::Overflow::SHRINK);
+  }
   label->setTextColor(Color4B(color));
   label->setPosition(position);
+  // 战斗顶部中间分两行，上面是重连提示，下面是队友状态或操作反馈。
+  if (parent->getChildByName("battle-shade") && position.y > 574 &&
+      position.x > 270 && position.x < 690) {
+    label->setPositionY(590);
+  }
   if (auto hud = FindHud(parent, position)) {
     const auto box = hud->getBoundingBox();
-    if (position.x < box.getMinX() + kPortraitSpace / 2) {
+    // 状态行由战斗场景居中排版，只有左上角名称需要给头像让位。
+    if (position.x < box.getMinX() + kPortraitSpace && position.y > box.getMidY()) {
       label->setPositionX(position.x + kPortraitSpace);
-      if (position.y > box.getMidY()) {
-        auto id = EnemyArtId(text);
-        if (text == core::GetCharacter(core::CharacterId::kWarrior).name) id = "warden";
-        if (text == core::GetCharacter(core::CharacterId::kPoisoner).name) id = "herbalist";
-        Portrait(parent, id.empty() ? "crest" : id, 96, {box.getMinX() + 58, box.getMidY()});
-      }
-    } else if (position.x < box.getMidX()) {
-      label->setPositionX(box.getMaxX() - 76);
+      Portrait(parent, text, 96, {box.getMinX() + 58, box.getMidY()});
     }
   }
   parent->addChild(label);
@@ -362,6 +379,18 @@ Label* MakeLeftLabel(Node* parent, const std::string& text, int size, float x, f
 
 Label* MakeTitle(Node* parent, const std::string& text, int size, Vec2 position, Color3B color) {
   auto label = GameLabel(text, size, true);
+  auto* scene = parent->getScene();
+  if (dynamic_cast<core::ShopScene*>(scene)) {
+    if (const auto* card = core::FindShopCard(text)) {
+      label->setName("shop-card");
+      label->setTag(card->id);
+    }
+  } else if (dynamic_cast<core::RoomScene*>(scene) && text.find(" · ") != std::string::npos) {
+    if (const auto* card = core::FindShopCard(text)) {
+      label->setName("event-card");
+      label->setTag(card->id);
+    }
+  }
   label->setTextColor(Color4B(color));
   label->setPosition(position);
   parent->addChild(label);
@@ -422,16 +451,8 @@ MenuItemLabel* MakeButton(Node* parent, const std::string& text, const Vec2& pos
     return item;
   }
 
-  const auto enemy = EnemyArtId(text, true);
-  if (!enemy.empty()) {
-    const bool voted = text.find("已推荐") != std::string::npos;
-    StylePanelButton(item, 330, voted ? palette::kPrimary : palette::kSecondary);
-    Portrait(item, enemy, 38, {28, 24});
-    label->setPositionX(181);
-  } else {
-    const float width = std::max(size >= 20 ? 196.f : 140.f, bounds.width + 36);
-    StylePanelButton(item, width, primary ? palette::kPrimary : palette::kSecondary);
-  }
+  const float width = std::max(size >= 20 ? 196.f : 140.f, bounds.width + 36);
+  StylePanelButton(item, width, primary ? palette::kPrimary : palette::kSecondary);
   return item;
 }
 
