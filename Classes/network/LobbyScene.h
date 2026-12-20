@@ -6,12 +6,14 @@
 #include <vector>
 
 #include "cocos2d.h"
+#include "ui/CocosGUI.h"
 #include "content/Types.h"
 #include "network/Discovery.h"
 
 // 联机大厅：局域网房间列表、手动输入 IP、创建/加入房间、选择角色、准备、开始。
 // 地图/主菜单入口由集成层通过 SetNavigation 注入，C 不直接依赖 B/D 的场景类。
-class LobbyScene : public cocos2d::Scene {
+// [C集成-07] C（刘建韬）：大厅改用原生 EditBox 输入，新增输入框成员与回调。
+class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
  public:
   using SceneFactory = std::function<cocos2d::Scene*()>;
 
@@ -22,6 +24,14 @@ class LobbyScene : public cocos2d::Scene {
   static cocos2d::Scene* createScene();
   bool init() override;
   void update(float delta) override;
+
+  // [C集成-07] C（刘建韬）：原生输入框回调，Windows 下走系统输入控件，支持中文输入法。
+  void editBoxTextChanged(cocos2d::ui::EditBox* edit_box, const std::string& text) override;
+  void editBoxReturn(cocos2d::ui::EditBox* edit_box) override;
+  void editBoxEditingDidBegin(cocos2d::ui::EditBox* edit_box) override;
+  void editBoxEditingDidEndWithAction(
+      cocos2d::ui::EditBox* edit_box,
+      cocos2d::ui::EditBoxDelegate::EditBoxEndAction action) override;
 
   CREATE_FUNC(LobbyScene);
 
@@ -68,6 +78,13 @@ class LobbyScene : public cocos2d::Scene {
   InputMode input_mode_ = InputMode::kIp;
   std::string room_name_backup_;
   bool host_gone_flag_ = false;
+  bool editing_text_ = false;
+
+  // [C集成-07] C（刘建韬）：房间名与主机 IP 的输入框及其标题。
+  cocos2d::ui::EditBox* ip_edit_ = nullptr;
+  cocos2d::ui::EditBox* name_edit_ = nullptr;
+  cocos2d::Label* name_caption_ = nullptr;
+  cocos2d::Label* ip_caption_ = nullptr;
 
   // 房间发现：主机广播，客户端浏览。
   net::RoomBroadcaster broadcaster_;
@@ -77,12 +94,14 @@ class LobbyScene : public cocos2d::Scene {
   std::array<std::string, 4> room_ips_{};
   cocos2d::Menu* room_menu_ = nullptr;
   cocos2d::Label* room_list_title_ = nullptr;
+  cocos2d::Label* room_hint_label_ = nullptr;
   float broadcast_timer_ = 0.0f;
 
   // 主机信息：房间名、人数、本机 IP、复制按钮。
   std::string room_name_;
   std::string local_ip_;
   cocos2d::Label* room_name_label_ = nullptr;
+  cocos2d::MenuItemLabel* rename_button_ = nullptr;
   cocos2d::Label* room_info_label_ = nullptr;
   cocos2d::Label* host_ip_label_ = nullptr;
   cocos2d::MenuItemLabel* copy_ip_button_ = nullptr;

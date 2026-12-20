@@ -1,5 +1,7 @@
 #include "RewardNet.h"
 
+// [C集成-07] C（刘建韬）：没有结算处理器时不消费 RESULT，避免吞掉结算消息。
+
 #include <cstdlib>
 
 #include "NetCommon.h"
@@ -44,6 +46,8 @@ void RewardNet::Poll() {
         NetSession::Get().TakeIf("REWARD|", &line);
         if (on_reward_) on_reward_(line);
       } else if (line.rfind("RESULT|", 0) == 0) {
+        // [C集成-07] C（刘建韬）：没有结算处理器时不能消费，留给结算流程。
+        if (!on_result_) break;
         NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {

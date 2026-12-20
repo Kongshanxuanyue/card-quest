@@ -1,5 +1,7 @@
 #include "Protocol.h"
 
+// [C集成-07] C（刘建韬）：新增 ROOM_STATE 房间席位状态同步消息。
+
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -129,6 +131,8 @@ bool ValidateMessage(const std::string& line) {
   if (line.rfind("MAP|", 0) == 0) return line.size() > 4;
   if (line.rfind("BATTLE|", 0) == 0) return line.size() > 7;
   if (line.rfind("STATE ", 0) == 0) return line.size() > 6;
+  // [C集成-07] C（刘建韬）：联机房间结束后客户端同步自己的席位状态。
+  if (line.rfind("ROOM_STATE|", 0) == 0) return line.size() > 11;
 
   // RESULT|胜负|种子：必须正好 3 段，胜负只能是 0/1，种子为非负整数。
   if (line.rfind("RESULT|", 0) == 0) {
