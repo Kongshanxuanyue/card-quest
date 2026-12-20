@@ -2,6 +2,8 @@
 
 #include <chrono>
 
+#include "Protocol.h"
+
 namespace net {
 
 NetClient::~NetClient() { Stop(); }
@@ -24,6 +26,8 @@ bool NetClient::ConnectOnce() {
     return false;
   }
   last_rx_ms_.store(NowMillis());
+  ping_sent_ms_.store(0);
+  rtt_ms_.store(0);  // 新连接重新测延迟
   return true;
 }
 
@@ -33,13 +37,18 @@ bool NetClient::Connect(const std::string& ip, int port) {
   ip_ = ip;
   port_ = port;
 
-  // 心跳：接收线程就地回复 PONG，并吞掉 PING/PONG，避免它们进入业务队列。
+  // 心跳：接收线程就地回复 PONG 并计算 RTT；畸形消息直接丢弃。
   inbox_.SetFilter([this](const std::string& line) {
     if (line == "PING") {
       SendLine("PONG");
       return true;
     }
-    return line == "PONG";
+    if (line == "PONG") {
+      const std::int64_t sent = ping_sent_ms_.load();
+      if (sent > 0) rtt_ms_.store(static_cast<int>(NowMillis() - sent));
+      return true;
+    }
+    return !ValidateMessage(line);
   });
 
   running_.store(true);
@@ -95,6 +104,7 @@ void NetClient::RecvLoop() {
 void NetClient::SendLine(const std::string& line) {
   std::lock_guard<std::mutex> lock(send_mutex_);
   if (socket_ == INVALID_SOCKET) return;
+  if (line == "PING") ping_sent_ms_.store(NowMillis());  // 记录发出时刻，用于算 RTT
   const std::string data = line + "\n";
   send(socket_, data.c_str(), static_cast<int>(data.size()), 0);
 }
@@ -131,6 +141,8 @@ void NetClient::Stop() {
   connected_.store(false);
   reconnect_attempts_.store(0);
   last_rx_ms_.store(0);
+  ping_sent_ms_.store(0);
+  rtt_ms_.store(0);
 }
 
 }  // namespace net

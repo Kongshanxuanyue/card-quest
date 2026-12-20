@@ -2,6 +2,8 @@
 
 #include <cerrno>
 
+#include "Protocol.h"
+
 namespace net {
 
 NetHost::~NetHost() { Stop(); }
@@ -42,18 +44,25 @@ bool NetHost::Start(int port) {
     return false;
   }
 
-  // 心跳：接收线程就地回复 PONG，并吞掉 PING/PONG，避免它们进入业务队列。
+  // 心跳：接收线程就地回复 PONG 并计算 RTT；畸形消息直接丢弃。
   inbox_.SetFilter([this](const std::string& line) {
     if (line == "PING") {
       SendLine("PONG");
       return true;
     }
-    return line == "PONG";
+    if (line == "PONG") {
+      const std::int64_t sent = ping_sent_ms_.load();
+      if (sent > 0) rtt_ms_.store(static_cast<int>(NowMillis() - sent));
+      return true;
+    }
+    return !ValidateMessage(line);
   });
 
   running_.store(true);
   ever_connected_.store(false);
   last_rx_ms_.store(0);
+  ping_sent_ms_.store(0);
+  rtt_ms_.store(0);
   thread_ = std::thread(&NetHost::ThreadMain, this);
   return true;
 }
@@ -71,6 +80,8 @@ void NetHost::ThreadMain() {
     }
     // 先刷新时间戳再标记已连接，避免会话层看到“已连接但从未收过数据”而误判超时。
     last_rx_ms_.store(NowMillis());
+    ping_sent_ms_.store(0);
+    rtt_ms_.store(0);  // 新对手的延迟重新测
     connected_.store(true);
     ever_connected_.store(true);  // 记录曾经接入过，断线后可提示“对手掉线”
     new_connection_.store(true);  // 通知会话层：有新连接（重连时补发状态）
@@ -102,6 +113,7 @@ void NetHost::RecvLoop() {
 void NetHost::SendLine(const std::string& line) {
   std::lock_guard<std::mutex> lock(send_mutex_);
   if (client_socket_ == INVALID_SOCKET) return;
+  if (line == "PING") ping_sent_ms_.store(NowMillis());  // 记录发出时刻，用于算 RTT
   const std::string data = line + "\n";
   send(client_socket_, data.c_str(), static_cast<int>(data.size()), 0);
 }

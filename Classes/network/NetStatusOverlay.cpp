@@ -21,6 +21,13 @@ bool NetStatusOverlay::init() {
   label_->setTextColor(Color4B(255, 232, 150, 255));
   panel_->addChild(label_);
 
+  // 右上角网络质量：绿/黄/红三档，连接正常时显示。
+  latency_label_ = Label::createWithSystemFont("", "Microsoft YaHei", 15);
+  latency_label_->setAnchorPoint(Vec2(1, 1));
+  latency_label_->setPosition(Vec2(visible.width - 14, visible.height - 10));
+  latency_label_->setVisible(false);
+  addChild(latency_label_, 0);
+
   scheduleUpdate();
   return true;
 }
@@ -61,10 +68,26 @@ void NetStatusOverlay::update(float delta) {
       case net::NetSession::LinkState::kPeerOffline:
         Show("对手已掉线，等待重连…");
         break;
+      case net::NetSession::LinkState::kHostGone:
+        Show("主机已离开");
+        break;
       default:
         panel_->setVisible(false);
         break;
     }
+  }
+
+  // 延迟指示：只在连接正常且已测到 RTT 时显示。
+  const int latency = session.LatencyMs();
+  if (latency > 0 && state == net::NetSession::LinkState::kConnected) {
+    latency_label_->setString("延迟 " + std::to_string(latency) + "ms");
+    const Color3B color = latency < 80 ? Color3B(96, 220, 130)
+                                       : (latency < 160 ? Color3B(240, 200, 90)
+                                                        : Color3B(240, 110, 100));
+    latency_label_->setTextColor(Color4B(color.r, color.g, color.b, 255));
+    latency_label_->setVisible(true);
+  } else {
+    latency_label_->setVisible(false);
   }
 
   last_state_ = state;

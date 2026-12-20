@@ -4,7 +4,32 @@
 #include <iterator>
 #include <sstream>
 
+#include "NetCommon.h"
+
 namespace net {
+namespace {
+
+// 严格解析十进制整数：拒绝空串、多余字符和超大数值。
+bool ParseInt(const std::string& text, int* value) {
+  if (text.empty() || text.size() > 9) return false;
+  size_t index = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    negative = true;
+    index = 1;
+    if (text.size() == 1) return false;
+  }
+  int result = 0;
+  for (; index < text.size(); ++index) {
+    const char ch = text[index];
+    if (ch < '0' || ch > '9') return false;
+    result = result * 10 + (ch - '0');
+  }
+  *value = negative ? -result : result;
+  return true;
+}
+
+}  // namespace
 
 const std::vector<ProtocolMessage>& ProtocolMessages() {
   static const std::vector<ProtocolMessage> kMessages = {
@@ -63,6 +88,59 @@ bool WriteProtocolMarkdown(const std::string& path) {
   if (!output) return false;
   output << content;
   return output.good();
+}
+
+bool ValidateMessage(const std::string& line) {
+  constexpr size_t kMaxMessageBytes = 64 * 1024;
+  if (line.empty() || line.size() > kMaxMessageBytes) return false;
+
+  // 无参数的固定消息
+  if (line == "PING" || line == "PONG" || line == "READY" || line == "END" ||
+      line == "START") {
+    return true;
+  }
+
+  // 大厅：角色编号只有 0/1。
+  if (line.rfind("CHAR ", 0) == 0) {
+    int value = 0;
+    return ParseInt(line.substr(5), &value) && value >= 0 && value <= 1;
+  }
+
+  // 地图：节点编号 0..99。
+  if (line.rfind("VOTE ", 0) == 0) {
+    int value = 0;
+    return ParseInt(line.substr(5), &value) && value >= 0 && value <= 99;
+  }
+
+  // 战斗：手牌下标 0..99。
+  if (line.rfind("PLAY ", 0) == 0) {
+    int value = 0;
+    return ParseInt(line.substr(5), &value) && value >= 0 && value <= 99;
+  }
+
+  // 奖励：-1 表示跳过，其余 0..99。
+  if (line.rfind("REWARD ", 0) == 0) {
+    int value = 0;
+    return ParseInt(line.substr(7), &value) && value >= -1 && value <= 99;
+  }
+
+  // 带载荷的消息：载荷不能为空。
+  if (line.rfind("REWARD|", 0) == 0) return line.size() > 7;
+  if (line.rfind("MAP|", 0) == 0) return line.size() > 4;
+  if (line.rfind("BATTLE|", 0) == 0) return line.size() > 7;
+  if (line.rfind("STATE ", 0) == 0) return line.size() > 6;
+
+  // RESULT|胜负|种子：必须正好 3 段，胜负只能是 0/1，种子为非负整数。
+  if (line.rfind("RESULT|", 0) == 0) {
+    const std::vector<std::string> parts = SplitString(line, '|');
+    if (parts.size() != 3) return false;
+    if (parts[1] != "0" && parts[1] != "1") return false;
+    int seed = 0;
+    return ParseInt(parts[2], &seed) && seed >= 0;
+  }
+
+  // 未知命令一律丢弃，避免畸形或过期消息进入业务层。
+  return false;
 }
 
 }  // namespace net

@@ -45,6 +45,14 @@ void LineBuffer::SetFilter(LineFilter filter) {
 void LineBuffer::Push(const char* data, int size) {
   std::lock_guard<std::mutex> lock(mutex_);
   buffer_.append(data, static_cast<size_t>(size));
+
+  // 超长且没有换行：视为畸形数据直接丢弃，避免缓冲区被无限撑大。
+  constexpr size_t kMaxPendingBytes = 64 * 1024;
+  if (buffer_.size() > kMaxPendingBytes && buffer_.find('\n') == std::string::npos) {
+    buffer_.clear();
+    return;
+  }
+
   size_t position = buffer_.find('\n');
   while (position != std::string::npos) {
     std::string line = buffer_.substr(0, position);

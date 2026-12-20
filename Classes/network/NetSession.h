@@ -38,17 +38,20 @@ class NetSession {
 
   // 连接状态，供重连提示 UI 使用。
   // kWaiting：主机等待对手；kConnecting：客户端正在重连；
-  // kPeerOffline：主机侧对手掉线；kConnected：双方已连通。
+  // kPeerOffline：主机侧对手掉线；kHostGone：客户端重连超时，主机已离开。
   enum class LinkState {
     kStopped,
     kWaiting,
     kConnecting,
     kConnected,
     kPeerOffline,
+    kHostGone,
   };
   LinkState State() const;
   // 客户端断线后已尝试重连的次数；主机侧固定为 0。
   int ReconnectAttempts() const;
+  // 最近一次心跳往返延迟（毫秒），0 表示还没测到或未连接。
+  int LatencyMs() const;
 
   void Send(const std::string& line);
   // 会缓存，客户端断线重连后主机自动补发

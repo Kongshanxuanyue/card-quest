@@ -47,12 +47,27 @@ class LobbyScene : public cocos2d::Scene {
   void UpdateHostLabels();
   void CopyHostIp();
 
+  // 房间名编辑与离开房间
+  void BeginRenameRoom();
+  void ConfirmRoomName();
+  void CancelRenameRoom();
+  void AppendRoomChar(char ch);
+  void BackspaceRoomName();
+  void RefreshRoomNameLabel();
+  void LeaveRoom();
+
   bool hosting_ = false;
   bool peer_ready_ = false;
   bool joined_ = false;
   std::string ip_ = "127.0.0.1";
   core::CharacterId host_character_ = core::CharacterId::kWarrior;
   core::CharacterId client_character_ = core::CharacterId::kPoisoner;
+
+  // 键盘输入当前作用于 IP 还是房间名。
+  enum class InputMode { kIp, kRoomName };
+  InputMode input_mode_ = InputMode::kIp;
+  std::string room_name_backup_;
+  bool host_gone_flag_ = false;
 
   // 房间发现：主机广播，客户端浏览。
   net::RoomBroadcaster broadcaster_;
@@ -67,9 +82,11 @@ class LobbyScene : public cocos2d::Scene {
   // 主机信息：房间名、人数、本机 IP、复制按钮。
   std::string room_name_;
   std::string local_ip_;
+  cocos2d::Label* room_name_label_ = nullptr;
   cocos2d::Label* room_info_label_ = nullptr;
   cocos2d::Label* host_ip_label_ = nullptr;
   cocos2d::MenuItemLabel* copy_ip_button_ = nullptr;
+  cocos2d::MenuItemLabel* return_lobby_button_ = nullptr;
 
   cocos2d::Label* status_label_ = nullptr;
   cocos2d::Label* ip_label_ = nullptr;

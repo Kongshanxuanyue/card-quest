@@ -21,6 +21,8 @@ class NetStatusOverlay : public cocos2d::Node {
 
   cocos2d::LayerColor* panel_ = nullptr;
   cocos2d::Label* label_ = nullptr;
+  // 右上角的延迟指示，连接正常时一直显示。
+  cocos2d::Label* latency_label_ = nullptr;
   net::NetSession::LinkState last_state_ = net::NetSession::LinkState::kStopped;
   // 重连成功后短暂显示“已重新连接”，倒计时结束再隐藏。
   float connected_timer_ = 0.0f;

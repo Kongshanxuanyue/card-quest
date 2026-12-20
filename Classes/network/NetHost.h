@@ -25,6 +25,8 @@ class NetHost {
   bool LastBindPortInUse() const { return port_in_use_; }
   // 最近一次收到对端数据的单调时钟毫秒数，用于心跳超时判断。
   std::int64_t LastReceiveMs() const { return last_rx_ms_.load(); }
+  // 最近一次 PING/PONG 往返耗时（毫秒），0 表示还没测到。
+  int RoundTripMs() const { return rtt_ms_.load(); }
   // 心跳超时：主动断开当前客户端，由接受线程负责关闭并重新 accept。
   void DropClient();
 
@@ -49,6 +51,8 @@ class NetHost {
   std::atomic<bool> new_connection_{false};
   std::atomic<bool> ever_connected_{false};
   std::atomic<std::int64_t> last_rx_ms_{0};
+  std::atomic<std::int64_t> ping_sent_ms_{0};
+  std::atomic<int> rtt_ms_{0};
   bool port_in_use_ = false;
 };
 

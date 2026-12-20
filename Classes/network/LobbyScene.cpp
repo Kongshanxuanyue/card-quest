@@ -23,6 +23,43 @@ LobbyScene::SceneFactory g_main_menu;
 LobbyScene::SceneFactory g_map_host;
 LobbyScene::SceneFactory g_map_client;
 
+// 房间名只允许字母和数字，避免中文输入法依赖；其他键返回 '\0'。
+char RoomNameChar(EventKeyboard::KeyCode code) {
+  const int value = static_cast<int>(code);
+  const int zero = static_cast<int>(EventKeyboard::KeyCode::KEY_0);
+  const int nine = static_cast<int>(EventKeyboard::KeyCode::KEY_9);
+  if (value >= zero && value <= nine) return static_cast<char>('0' + (value - zero));
+  switch (code) {
+    case EventKeyboard::KeyCode::KEY_A: return 'a';
+    case EventKeyboard::KeyCode::KEY_B: return 'b';
+    case EventKeyboard::KeyCode::KEY_C: return 'c';
+    case EventKeyboard::KeyCode::KEY_D: return 'd';
+    case EventKeyboard::KeyCode::KEY_E: return 'e';
+    case EventKeyboard::KeyCode::KEY_F: return 'f';
+    case EventKeyboard::KeyCode::KEY_G: return 'g';
+    case EventKeyboard::KeyCode::KEY_H: return 'h';
+    case EventKeyboard::KeyCode::KEY_I: return 'i';
+    case EventKeyboard::KeyCode::KEY_J: return 'j';
+    case EventKeyboard::KeyCode::KEY_K: return 'k';
+    case EventKeyboard::KeyCode::KEY_L: return 'l';
+    case EventKeyboard::KeyCode::KEY_M: return 'm';
+    case EventKeyboard::KeyCode::KEY_N: return 'n';
+    case EventKeyboard::KeyCode::KEY_O: return 'o';
+    case EventKeyboard::KeyCode::KEY_P: return 'p';
+    case EventKeyboard::KeyCode::KEY_Q: return 'q';
+    case EventKeyboard::KeyCode::KEY_R: return 'r';
+    case EventKeyboard::KeyCode::KEY_S: return 's';
+    case EventKeyboard::KeyCode::KEY_T: return 't';
+    case EventKeyboard::KeyCode::KEY_U: return 'u';
+    case EventKeyboard::KeyCode::KEY_V: return 'v';
+    case EventKeyboard::KeyCode::KEY_W: return 'w';
+    case EventKeyboard::KeyCode::KEY_X: return 'x';
+    case EventKeyboard::KeyCode::KEY_Y: return 'y';
+    case EventKeyboard::KeyCode::KEY_Z: return 'z';
+    default: return '\0';
+  }
+}
+
 }  // namespace
 
 Scene* LobbyScene::createScene() { return LobbyScene::create(); }
@@ -86,6 +123,11 @@ bool LobbyScene::init() {
                                 Color3B(170, 210, 240));
   RefreshIpLabel();
 
+  // ---- 房间名（创建前可见，按 R 可改）----
+  room_name_label_ = uiutil::MakeLabel(this, "", 18, Vec2(center.x, center.y + 148),
+                                       Color3B(150, 210, 240));
+  RefreshRoomNameLabel();
+
   // ---- 主机信息（创建房间后可见）----
   room_info_label_ = uiutil::MakeLabel(this, "", 18, Vec2(center.x, center.y + 148),
                                        Color3B(220, 220, 160));
@@ -119,6 +161,11 @@ bool LobbyScene::init() {
   start_button_ = uiutil::MakeButton(this, "开始章节", Vec2(center.x, center.y - 90),
                                      [this]() { OnStartBattle(); }, 23);
   start_button_->setVisible(false);
+
+  // 客户端与主机失联较久后出现，一键回到大厅重新选房间。
+  return_lobby_button_ = uiutil::MakeButton(this, "返回大厅", Vec2(center.x + 250, center.y - 90),
+                                            [this]() { LeaveRoom(); }, 18);
+  return_lobby_button_->setVisible(false);
 
   uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 170), [this]() {
     net::NetSession::Get().Close();
@@ -242,8 +289,100 @@ void LobbyScene::CopyHostIp() {
 #endif
 }
 
+void LobbyScene::RefreshRoomNameLabel() {
+  if (room_name_label_ == nullptr) return;
+  if (input_mode_ == InputMode::kRoomName) {
+    room_name_label_->setString("输入房间名：" + room_name_ + "▌");
+  } else {
+    room_name_label_->setString("房间名：" + room_name_ + "（按 R 改名）");
+  }
+}
+
+void LobbyScene::BeginRenameRoom() {
+  if (hosting_ || joined_) return;
+  input_mode_ = InputMode::kRoomName;
+  room_name_backup_ = room_name_;
+  room_name_.clear();
+  RefreshRoomNameLabel();
+  status_label_->setString("输入房间名（字母/数字），回车确认，Esc 取消");
+}
+
+void LobbyScene::ConfirmRoomName() {
+  input_mode_ = InputMode::kIp;
+  if (room_name_.empty()) room_name_ = room_name_backup_;
+  RefreshRoomNameLabel();
+  status_label_->setString("房间名已设为：" + room_name_);
+}
+
+void LobbyScene::CancelRenameRoom() {
+  input_mode_ = InputMode::kIp;
+  room_name_ = room_name_backup_;
+  RefreshRoomNameLabel();
+  status_label_->setString("已取消修改房间名");
+}
+
+void LobbyScene::AppendRoomChar(char ch) {
+  if (room_name_.size() >= 16) return;
+  room_name_.push_back(ch);
+  RefreshRoomNameLabel();
+}
+
+void LobbyScene::BackspaceRoomName() {
+  if (!room_name_.empty()) room_name_.pop_back();
+  RefreshRoomNameLabel();
+}
+
+void LobbyScene::LeaveRoom() {
+  net::NetSession::Get().Close();
+  hosting_ = false;
+  joined_ = false;
+  peer_ready_ = false;
+  host_gone_flag_ = false;
+  input_mode_ = InputMode::kIp;
+  broadcaster_.Stop();
+
+  SetEntryVisible(true);
+  SetRoomListVisible(true);
+  SetCharacterSelectVisible(false);
+  ready_button_->setVisible(false);
+  start_button_->setVisible(false);
+  return_lobby_button_->setVisible(false);
+
+  ip_label_->setVisible(true);
+  room_info_label_->setVisible(false);
+  host_ip_label_->setVisible(false);
+  copy_ip_button_->setVisible(false);
+  room_name_label_->setVisible(true);
+
+  RefreshRoomNameLabel();
+  RefreshIpLabel();
+  RefreshRoomList();
+  status_label_->setString("已返回大厅，请重新选择房间");
+}
+
 void LobbyScene::OnKeyPressed(EventKeyboard::KeyCode code) {
   if (hosting_ || joined_) return;
+
+  // 房间名编辑模式优先，避免按键同时改到 IP。
+  if (input_mode_ == InputMode::kRoomName) {
+    if (code == EventKeyboard::KeyCode::KEY_ENTER) {
+      ConfirmRoomName();
+    } else if (code == EventKeyboard::KeyCode::KEY_ESCAPE) {
+      CancelRenameRoom();
+    } else if (code == EventKeyboard::KeyCode::KEY_BACKSPACE) {
+      BackspaceRoomName();
+    } else {
+      const char ch = RoomNameChar(code);
+      if (ch != '\0') AppendRoomChar(ch);
+    }
+    return;
+  }
+
+  // 未编辑时按 R 进入改名。
+  if (code == EventKeyboard::KeyCode::KEY_R) {
+    BeginRenameRoom();
+    return;
+  }
 
   const int value = static_cast<int>(code);
   const int zero = static_cast<int>(EventKeyboard::KeyCode::KEY_0);
@@ -281,6 +420,13 @@ void LobbyScene::ChooseCharacter(core::CharacterId id) {
 }
 
 void LobbyScene::OnCreateRoom() {
+  // 创建前结束改名，空名时恢复原名。
+  if (input_mode_ == InputMode::kRoomName) {
+    input_mode_ = InputMode::kIp;
+    if (room_name_.empty()) room_name_ = room_name_backup_;
+    RefreshRoomNameLabel();
+  }
+
   net::NetSession& session = net::NetSession::Get();
   if (!session.StartHost(net::kPort)) {
     if (session.LastStartPortInUse()) {
@@ -295,6 +441,7 @@ void LobbyScene::OnCreateRoom() {
   SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
   start_button_->setVisible(true);
+  room_name_label_->setVisible(false);
 
   // 客户端输入提示切换为主机信息展示。
   ip_label_->setVisible(false);
@@ -313,6 +460,14 @@ void LobbyScene::OnCreateRoom() {
 
 void LobbyScene::JoinRoom(const std::string& ip) {
   if (hosting_ || joined_ || ip.empty()) return;
+
+  // 加入前结束改名，避免按键状态残留。
+  if (input_mode_ == InputMode::kRoomName) {
+    input_mode_ = InputMode::kIp;
+    if (room_name_.empty()) room_name_ = room_name_backup_;
+    RefreshRoomNameLabel();
+  }
+
   if (!net::NetSession::Get().Join(ip, net::kPort)) {
     status_label_->setString("连接失败，请检查 IP 或稍后重试");
     return;
@@ -322,6 +477,7 @@ void LobbyScene::JoinRoom(const std::string& ip) {
   SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
   ready_button_->setVisible(true);
+  room_name_label_->setVisible(false);
 
   // 加入后同样显示房间名与人数，方便确认进的是哪个房间。
   std::string name;
@@ -395,6 +551,22 @@ void LobbyScene::update(float delta) {
     } else if (line == "START") {
       Navigate(g_map_client, "主机已开始，等待地图场景接入");
       return;
+    }
+  }
+
+  // 客户端：断线太久就明确提示“主机已离开”，并给出返回大厅入口。
+  if (joined_) {
+    const net::NetSession::LinkState state = session.State();
+    if (state == net::NetSession::LinkState::kHostGone) {
+      host_gone_flag_ = true;
+      return_lobby_button_->setVisible(true);
+      status_label_->setString("主机已离开");
+    } else {
+      return_lobby_button_->setVisible(false);
+      if (state == net::NetSession::LinkState::kConnected && host_gone_flag_) {
+        host_gone_flag_ = false;
+        status_label_->setString("已重新连接主机");
+      }
     }
   }
 }
