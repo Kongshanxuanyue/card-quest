@@ -9,18 +9,28 @@
 #include "content/Content.h"
 #include "content/ContentInternal.h"
 #include "network/NetSession.h"
-#include "world/Run.h"
+#include "world/RunInternal.h"
 
 namespace uiutil {
 namespace {
 using namespace cocos2d;
 using namespace palette;
 
-// 只保存加入者已确认的内容，不保存场景、按钮或网络回调。-1 为跳过，-2 为未选择。
+constexpr int kSkip = -1;
+constexpr int kPending = -2;
+
+// 跨场景只保存加入者的选择和对应奖励，避免保留已销毁的界面。
 struct RewardChoice {
-  int index = -2;
-  std::vector<int> deck, offers;
+  int index = kPending;
+  std::vector<int> deck;
+  std::vector<int> offers;
   std::string relic;
+
+  // 下标依赖候选顺序，重连时三项都相同才可重发。
+  bool Matches(const std::vector<int>& cards, const std::vector<int>& options,
+               const std::string& gift) const {
+    return index != kPending && deck == cards && offers == options && relic == gift;
+  }
 };
 RewardChoice confirmed;
 
@@ -33,6 +43,38 @@ Node* Page(Scene* scene, const std::string& title, bool back = true) {
   Reveal(page);
   return page;
 }
+
+void ShowOffers(Node* page, const std::vector<int>& deck, const std::vector<int>& offers,
+                const std::function<void(int)>& submit) {
+  // 候选牌按原顺序居中，回调返回下标。
+  const int count = std::min(3, static_cast<int>(offers.size()));
+  constexpr float kSpacing = 284;
+  const float first_x = 480 - (count - 1) * kSpacing / 2;
+  for (int i = 0; i < count; ++i) {
+    const int id = offers[i];
+    const bool enabled = core::IsPlayableCard(id);
+    std::string note = "不可用";
+    if (enabled) {
+      const auto copies = std::count(deck.begin(), deck.end(), id);
+      note = core::RewardDirectionText(id) + "  ·  牌组已有 " + std::to_string(copies) + " 张";
+    }
+    const float x = first_x + i * kSpacing;
+    auto card = MakeBigCardButton(page, id, {x, 320},
+        [submit, i] { submit(i); }, enabled, note);
+    Reveal(card, 8.f + 4.f * i);
+  }
+}
+
+void ShowChoice(Node* parent, const RewardChoice& reward, int index) {
+  std::string text = "已跳过选牌";
+  if (index != kSkip) text = "已加入「" + core::GetCard(reward.offers[index]).name + "」";
+  MakeTitle(parent, text, 32, {480, 362}, kText);
+  const auto& gift = core::GetRelic(reward.relic);
+  if (!gift.id.empty()) MakeLabel(parent, "所得遗物  ·  " + gift.name, 20, {480, 304}, kCyan);
+  if (net::NetSession::Get().Started()) {
+    MakeLabel(parent, "已确认，等待队友", 18, {480, 246}, kMuted);
+  }
+}
 }  // 匿名命名空间
 
 void ClearRewardChoice() {
@@ -41,20 +83,23 @@ void ClearRewardChoice() {
 
 cocos2d::Scene* CreateDeckScene(const std::vector<int>& deck, const std::string& context) {
   auto scene = Scene::create();
+  // 查看牌组会暂停下层的奖励场景。只检查连接，消息仍由奖励页处理。
+  if (net::NetSession::Get().Started()) {
+    scene->schedule([](float) { net::NetSession::Get().Peek(nullptr); }, 1.f, "deck-heartbeat");
+  }
   auto page = Page(scene, "本局牌组");
-  MakeLeftLabel(page, "共 " + std::to_string(deck.size()) + " 张" + (context.empty() ? "" : " · " + context), 17, 40,
-       531, kCyan);
-  // 页首统计总张数，列表合并同名牌。
+  auto summary = "共 " + std::to_string(deck.size()) + " 张";
+  if (!context.empty()) summary += " · " + context;
+  MakeLeftLabel(page, summary, 17, 40, 531, kCyan);
   std::map<int, int> counts;
   for (int id : deck) ++counts[id];
-  // 按实际牌种数分配行高，保留下边距。
-  const float row = std::min(65.f, 464.f / std::max<size_t>(1, counts.size()));
-  if (!counts.empty()) {
-    const float height = row * counts.size();
-    Surface(page, {880, height}, {480, 498-height/2}, kPanel, 24, true);
-  }
+  if (counts.empty()) return scene;
+  // 牌种多时缩小行距，保证最后一行留在面板内。
+  const float row = std::min(65.f, 464.f / counts.size());
+  const float height = row * counts.size();
+  Surface(page, {880, height}, {480, 498 - height / 2}, kPanel, 24, true);
   float y = 498 - row / 2;
-  for (auto entry : counts) {
+  for (const auto& entry : counts) {
     const auto& card = core::GetCard(entry.first);
     if (y < 498 - row) MakePanel(page, {822, 1}, {480, y + row / 2}, kLine);
     RoundedArt(page, core::CardArtPath(card.id), {40, 40}, {89, y}, 9);
@@ -74,32 +119,42 @@ cocos2d::Scene* CreateRewardScene(const std::vector<int>& deck, const std::vecto
   auto scene = Scene::create();
   const auto& session = net::NetSession::Get();
   const bool guest = session.Started() && !session.IsHost();
-  // 重连可能再次收到同一份奖励。候选顺序也要相同，才能复用原下标。
-  if (guest && choose && confirmed.index != -2 && confirmed.offers == offers &&
-      confirmed.deck == deck && confirmed.relic == relic_id) {
+  if (guest && choose && confirmed.Matches(deck, offers, relic_id)) {
     PageGround(scene);
-    MakeLabel(scene, "正在确认本场奖励", 22, {480, 320}, kText);
-    // 先让场景入栈，再通过流程层提供的回调确认，避免切页时重入。
-    scene->scheduleOnce([choose, index = confirmed.index](float) { choose(index); }, 0, "confirm-choice");
+    ShowChoice(scene, confirmed, confirmed.index);
+    // 等场景切换完成再重发。
+    const int index = confirmed.index;
+    scene->scheduleOnce([choose, index](float) { choose(index); }, 0, "confirm-choice");
     return scene;
   }
   ClearRewardChoice();
   auto page = Page(scene, "战后选牌", false);
-  // 选择下标对应原始候选顺序。提交后隐藏操作区，防止等待同伴时重复确认。
-  auto submit = [page, choose, deck, offers, relic_id, guest](int index) {
+  // 铜钱已由 Run 入账。获得最后一件遗物时，不能按集齐后的状态再算补偿。
+  const auto& run = core::Run::Get();
+  const size_t seat = guest ? 1 : 0;
+  if (seat < run.players().size() && seat < run.last_loot().size()) {
+    const auto& player = run.players()[seat];
+    const int gain = relic_id.empty() ? core::PreviewPayout(player, run.current_node_type()).coins
+                                     : core::kEliteCoins;
+    const auto coins = "铜钱 +" + std::to_string(gain) + "    余额 " + std::to_string(player.coins);
+    MakeLeftLabel(page, coins, 19, 222, 590, kOrange);
+  }
+  const RewardChoice reward{kPending, deck, offers, relic_id};
+  auto submit = [page, choose, reward, guest](int index) {
     if (!page->isVisible() || !choose) return;
+    // 先关闭操作区，再通知流程层，防止等待队友时重复确认。
     page->setVisible(false);
-    if (guest) confirmed = {index, deck, offers, relic_id};
-    auto parent = page->getParent();
-    const auto choice = index < 0 ? "已跳过选牌" : "已加入「" + core::GetCard(offers[index]).name + "」";
-    MakeTitle(parent, choice, 32, {480, 362}, kText);
-    const auto& gift = core::GetRelic(relic_id);
-    if (!gift.id.empty()) MakeLabel(parent, "所得遗物  ·  " + gift.name, 20, {480, 304}, kCyan);
+    if (guest) {
+      confirmed = reward;
+      confirmed.index = index;
+    }
+    ShowChoice(page->getParent(), reward, index);
     choose(index);
   };
-  const auto count = std::min<size_t>(3, offers.size());
-  const auto hint = count ? "选一张加入牌组，或跳过并保留现有的 " + std::to_string(deck.size()) + " 张牌。"
-                          : "没有可选卡牌，点击跳过继续。";
+  std::string hint = "本场没有可选卡牌。";
+  if (!offers.empty()) {
+    hint = "选一张加入牌组，或跳过并保留现有的 " + std::to_string(deck.size()) + " 张牌。";
+  }
   MakeLeftLabel(page, hint, 18, 40, 537, kMuted);
   if (!encounter_hint.empty()) MakeLeftLabel(page, encounter_hint, 17, 40, 510, kCyan);
   if (!session.Started()) {
@@ -111,33 +166,28 @@ cocos2d::Scene* CreateRewardScene(const std::vector<int>& deck, const std::vecto
   MakePanelButton(page, "查看现有牌组", {813, 578}, 214, kPanel, [deck] {
     Director::getInstance()->pushScene(CreateDeckScene(deck, "正在选奖励 · 返回后点击一张卡面即可加入牌组"));
   });
-  // 角色卡池大小不同，按实际数量居中。下标始终对应收到的候选数组。
-  for (size_t i = 0; i < count; ++i) {
-    const int id = offers[i];
-    const auto copies = std::count(deck.begin(), deck.end(), id);
-    const bool enabled = core::IsPlayableCard(id);
-    const auto note = enabled ? core::RewardDirectionText(id) + "  ·  牌组已有 " +
-                                std::to_string(copies) + " 张" : "仅图鉴";
-    const float x = 480.f + (i - (count - 1) * .5f) * 284;
-    auto card = MakeBigCardButton(page, id, {x, 320},
-        [submit, i] { submit(static_cast<int>(i)); }, enabled, note);
-    Reveal(card, 8.f + 4.f * i);
-  }
-  // 遗物单独展示，拿牌和跳过都能获得它。
-  Surface(page, {878, 85}, {480, 68}, kPanel, 27, true);
+  ShowOffers(page, deck, offers, submit);
+  // 只有卡牌奖励时不留空面板。
   const auto& relic = core::GetRelic(relic_id);
-  if (!relic.id.empty()) {
+  const auto skip = [submit] { submit(kSkip); };
+  const auto text = offers.empty() ? "继续" : "跳过选牌";
+  if (relic.id.empty()) {
+    MakePanelButton(page, text, {480, 68}, 208, kPrimary, skip);
+  } else {
+    Surface(page, {878, 85}, {480, 68}, kPanel, 27, true);
     RoundedArt(page, "ui/relics/" + relic.id + ".jpg", {63, 63}, {87, 68}, 14);
     MakeLeftLabel(page, "所得遗物   " + relic.name, 20, 134, 85, kCyan);
-    MakeLeftLabel(page, relic.desc + "   跳过选牌也会保留。", 16, 134, 52, kText, {574, 34});
+    const auto note = offers.empty() ? relic.desc : relic.desc + "   跳过选牌也会保留。";
+    MakeLeftLabel(page, note, 16, 134, 52, kText, {574, 34});
+    MakePanelButton(page, text, {805, 68}, 174, kSecondary, skip);
   }
-  MakePanelButton(page, "跳过选牌", {805, 68}, 174, kSecondary, [submit] { submit(-1); });
   return scene;
 }
 
 cocos2d::Scene* CreateResultScene(bool won, const std::string& outcome, const std::string& details,
                                   const std::string& choice, const std::function<void()>& leave) {
   auto scene = Scene::create();
+  scene->setName("result");
   PageGround(scene);
   ClearRewardChoice();
   auto body = Node::create();

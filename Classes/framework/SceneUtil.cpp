@@ -1,6 +1,7 @@
 #include "SceneUtil.h"
 
 #include <algorithm>
+#include <map>
 #include "ui/UIScale9Sprite.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include "SceneUtilInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
+#include "world/ShopScene.h"
 
 namespace uiutil {
 using namespace cocos2d;
@@ -24,7 +26,7 @@ Label* GameLabel(const std::string& text, int size, bool title) {
   return label;
 }
 
-// 九宫格只拉伸中段，圆角在按钮、面板和卡片上保持一致。
+// 九宫格拉伸中段，保留圆角。
 Node* Skin(const char* path, Size size, float radius) {
   auto sprite = ui::Scale9Sprite::create(Rect(26, 26, 12, 12), path);
   if (!sprite) return Node::create();
@@ -34,7 +36,7 @@ Node* Skin(const char* path, Size size, float radius) {
   return sprite;
 }
 
-// 头像和卡图会缩成很小的图标。引擎要求宽高是 2 的幂，每张图只生成一次缩略图。
+// 缩小图标时用多级纹理抗锯齿，每张方图只生成一次。
 void SmoothArt(Sprite* art) {
   auto texture = art->getTexture();
   if (!texture || texture->hasMipmaps()) return;
@@ -46,7 +48,6 @@ void SmoothArt(Sprite* art) {
   texture->setTexParameters(params);
 }
 
-// 封面与毛玻璃共用圆角裁切，图片的缩放和偏移由调用方决定。
 void ClipArt(Node* parent, Sprite* art, Size size, Vec2 center, float radius) {
   auto clip = ClippingNode::create(Skin("ui/round.png", size, radius));
   clip->setAlphaThreshold(.45f);
@@ -57,18 +58,47 @@ void ClipArt(Node* parent, Sprite* art, Size size, Vec2 center, float radius) {
   clip->addChild(art);
 }
 
+// 战斗面板只传入显示名，按已有的敌人头像资源反查共享敌人表建立索引。
+std::map<std::string, std::string> PortraitIds() {
+  std::map<std::string, std::string> ids;
+  ids[core::CharacterName(core::CharacterId::kWarrior)] = "warden";
+  ids[core::CharacterName(core::CharacterId::kPoisoner)] = "herbalist";
+  for (const char* id : {"slime", "thief", "lantern", "watchman", "rust_doll", "silent_actor",
+                         "chain_beast", "bronze_guard", "bell_envoy", "jailer", "mirror", "bell_lord"}) {
+    const auto& enemy = core::GetEnemy(id);
+    if (!enemy.name.empty()) ids[enemy.name] = id;
+  }
+  return ids;
+}
+
+void Portrait(Node* parent, const std::string& name, float edge, Vec2 center) {
+  static const auto ids = PortraitIds();
+  const auto it = ids.find(name);
+  const std::string id = it == ids.end() ? "crest" : it->second;
+  auto art = Sprite::create("ui/" + id + ".jpg");
+  if (!art) return;
+  SmoothArt(art);
+  art->setFlippedX(id == "slime" || id == "thief");
+  art->setScale(edge / art->getContentSize().width);
+  ClipArt(parent, art, {edge, edge}, center, edge * .13f);
+}
+
+// 血条和文字都用所在状态栏的边界定位。
+constexpr float kPortraitSpace = 102;
+Node* FindHud(Node* parent, Vec2 point) {
+  for (const auto* name : {"hero-hud", "enemy-hud"}) {
+    auto hud = parent->getChildByName(name);
+    if (hud && hud->getBoundingBox().containsPoint(point)) return hud;
+  }
+  return nullptr;
+}
+
 constexpr int kPressAction = 25;
 
-// 点击范围由菜单管理，按下轻压、松开回弹；取消点击时也能回到初始大小。
+// 普通按钮按压回弹，卡牌悬停放大。两种动画都由控件自己复位。
 class PressItem final : public MenuItemLabel {
  public:
   CREATE_FUNC(PressItem);
-
-  static PressItem* Make(Label* label, const std::function<void()>& click) {
-    auto item = PressItem::create();
-    item->initWithLabel(label, [click](Ref*) { if (click) click(); });
-    return item;
-  }
 
   // 卡牌从底边向上放大，给上方的结束回合、翻页按钮留出间隔。
   void EnableCardHover() {
@@ -80,61 +110,66 @@ class PressItem final : public MenuItemLabel {
     outline_->setVisible(false);
     addChild(outline_);
 
+    // 队友出牌会重建手牌。记住鼠标的场景坐标，新牌排好后重新命中一次。
+    static Vec2 cursor(-1, -1);
+    auto refresh = [this, size] {
+      SetHover(Rect(0, 0, size.width, size.height).containsPoint(convertToNodeSpace(cursor)));
+    };
     auto mouse = EventListenerMouse::create();
-    mouse->onMouseMove = [this, size](EventMouse* e) {
-      // 将鼠标换到卡面坐标，手牌父节点的缩放和位置由引擎换算。
-      const auto point = convertToNodeSpace({e->getCursorX(), e->getCursorY()});
-      SetHover(Rect(0, 0, size.width, size.height).containsPoint(point));
+    mouse->onMouseMove = [refresh](EventMouse* e) {
+      cursor.set(e->getCursorX(), e->getCursorY());
+      refresh();
     };
     getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, this);
+    if (isRunning()) scheduleOnce([refresh](float) { refresh(); }, 0, "card-hover");
+    else cursor.set(-1, -1);  // 初次进入场景，不沿用上一场的鼠标位置。
   }
 
   void selected() override {
     if (!isEnabled()) return;
     MenuItem::selected();
     if (auto light = getChildByName("light")) light->setVisible(true);
-    if (outline_) return;  // 按下卡牌只加亮，防止缩小后边缘的点击被取消。
-    stopActionByTag(kPressAction);
-    if (MotionEnabled()) {
-      auto press = EaseSineOut::create(ScaleTo::create(.09f, .96f));
-      press->setTag(kPressAction);
-      runAction(press);
-    }
+    if (!outline_) Zoom(.96f, .09f);
   }
+
   void unselected() override {
     MenuItem::unselected();
     if (auto light = getChildByName("light")) light->setVisible(false);
-    if (outline_) return;
-    stopActionByTag(kPressAction);
-    if (!MotionEnabled()) { setScale(1); return; }
-    auto release = EaseBackOut::create(ScaleTo::create(.22f, 1));
-    release->setTag(kPressAction);
-    runAction(release);
+    if (!outline_) Zoom(1, .22f);
   }
+
   void activate() override { MenuItem::activate(); }
 
   void onExit() override {
-    // 离开场景时清除光斑和按压动画，返回时按钮保持原尺寸。
     if (auto glint = getChildByName("glint")) glint->setVisible(false);
     if (outline_) outline_->setVisible(false);
-    if (outline_ || getActionByTag(kPressAction)) {
-      stopActionByTag(kPressAction);
-      setScale(1);
-    }
+    stopActionByTag(kPressAction);
+    setScale(1);
     MenuItemLabel::onExit();
   }
 
  private:
+  // 只替换缩放动画，入场时的位置动画继续播放。
+  void Zoom(float scale, float seconds) {
+    stopActionByTag(kPressAction);
+    if (!MotionEnabled()) {
+      setScale(1);
+      return;
+    }
+    auto zoom = ScaleTo::create(seconds, scale);
+    ActionInterval* action = nullptr;
+    if (!outline_ && scale == 1) action = EaseBackOut::create(zoom);
+    else action = EaseSineOut::create(zoom);
+    action->setTag(kPressAction);
+    runAction(action);
+  }
+
   void SetHover(bool inside) {
     if (outline_->isVisible() == inside) return;
-    if (inside) outline_->setColor(isEnabled() ? Color3B(palette::kPrimary) : palette::kMuted);
     outline_->setVisible(inside);
-    // 能量不足的牌只显示灰边。关闭动画时仍以描边指示鼠标位置。
-    if (!isEnabled() || !MotionEnabled()) return;
-    stopActionByTag(kPressAction);
-    auto zoom = EaseSineOut::create(ScaleTo::create(.10f, inside ? 1.034f : 1.f));
-    zoom->setTag(kPressAction);
-    runAction(zoom);
+    // 能量不足的牌只显示灰边。
+    if (inside) outline_->setColor(isEnabled() ? Color3B(palette::kPrimary) : palette::kMuted);
+    if (isEnabled()) Zoom(inside ? 1.034f : 1.f, .10f);
   }
 
   Node* outline_ = nullptr;
@@ -148,7 +183,7 @@ void PressLight(MenuItemLabel* item, float radius) {
   light->setVisible(false);
 }
 
-// 光斑只随正在指向的按钮移动。移动范围收在圆角内，不会照亮旁边的按钮。
+// 光斑跟随鼠标，移动范围限制在按钮内。
 void PointerLight(MenuItemLabel* item) {
   auto light = Sprite::create("ui/glint.png");
   if (!light) return;
@@ -164,8 +199,9 @@ void PointerLight(MenuItemLabel* item) {
     bool inside = item->isEnabled() && Rect(0, 0, size.width, size.height).containsPoint(p);
     for (Node* n = item; inside && n; n = n->getParent()) inside = n->isVisible();
     light->setVisible(inside);
-    if (inside) light->setPosition(clampf(p.x, width/2, size.width-width/2),
-                                   clampf(p.y, 19.f, size.height-19.f));
+    if (!inside) return;
+    const float x = clampf(p.x, width / 2, size.width - width / 2);
+    light->setPosition(x, clampf(p.y, 19.f, size.height - 19.f));
   };
   item->getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, item);
 }
@@ -185,25 +221,18 @@ void StylePanelButton(MenuItemLabel* item, float width, Color4B color) {
   PointerLight(item);
 }
 
-// 菜单放在原点，按钮直接使用父节点坐标。
+// 同一组选项共用一个菜单，单独的按钮自建菜单。
 PressItem* AddItem(Node* parent, Label* label, const Vec2& position,
                    const std::function<void()>& on_click) {
-  auto action = on_click;
-  if (label->getString() == "结束回合") {
-    // 换回合时会重建按钮。把短暂的防双击标记挂在战场上，其他手牌仍可立即点击。
-    action = [parent, on_click] {
-      constexpr int kEndTurnDelay = 1625;
-      if (parent->getActionByTag(kEndTurnDelay)) return;
-      auto delay = DelayTime::create(.24f);
-      delay->setTag(kEndTurnDelay);
-      parent->runAction(delay);
-      if (on_click) on_click();
-    };
+  auto item = PressItem::create();
+  item->initWithLabel(label, [on_click](Ref*) { if (on_click) on_click(); });
+  auto menu = dynamic_cast<Menu*>(parent);
+  if (!menu) {
+    menu = Menu::create();
+    menu->setPosition(Vec2::ZERO);
+    parent->addChild(menu);
   }
-  auto item = PressItem::Make(label, action);
-  auto menu = Menu::createWithItem(item);
-  menu->setPosition(Vec2::ZERO);
-  parent->addChild(menu);
+  menu->addChild(item);
   item->setPosition(position);
   return item;
 }
@@ -263,22 +292,6 @@ void RoundedArt(Node* parent, const std::string& path, Size size, Vec2 center, f
   ClipArt(parent, art, size, center, radius);
 }
 
-// 快照和地图使用显示名。只从本地资源表取图，未知名称显示钟塔徽记。
-void Portrait(Node* parent, const std::string& name, float edge, Vec2 center) {
-  const char* id = "crest";
-  if (name == "守钟人") id = "warden";
-  else if (name == "雾药师") id = "herbalist";
-  else if (name == "史莱姆") id = "slime";
-  else if (name == "盗贼") id = "thief";
-  else if (name == "镜子") id = "mirror";
-  auto art = Sprite::create(std::string("ui/") + id + ".jpg");
-  if (!art) return;
-  SmoothArt(art);
-  art->setFlippedX(name == "史莱姆" || name == "盗贼");
-  art->setScale(edge / art->getContentSize().width);
-  ClipArt(parent, art, {edge, edge}, center, edge * .13f);
-}
-
 void Belfry(Node* parent, Vec2 center, float scale, unsigned char opacity) {
   if (!FileUtils::getInstance()->isFileExist("ui/belfry.jpg")) return;
   auto art = Sprite::create("ui/belfry.jpg");
@@ -290,21 +303,10 @@ void Belfry(Node* parent, Vec2 center, float scale, unsigned char opacity) {
   parent->addChild(art);
 }
 
-// 头像和文字共用地图节点的中心，不改动选路按钮的点击区域。
+// 地图负责节点、图例和选路。背景不显示具体敌人。
 void DecorateMap(Node* root) {
-  auto icons = Node::create();
-  for (auto node : root->getChildren()) {
-    if (auto sky = dynamic_cast<LayerGradient*>(node)) Belfry(sky, {480, 320}, 1, 70);
-    auto label = dynamic_cast<Label*>(node);
-    if (!label) continue;
-    const auto& name = label->getString();
-    if (name != "史莱姆" && name != "盗贼" && name != "镜子") continue;
-    const auto center = label->getPosition();
-    label->setPositionX(center.x - 11);
-    if (label->getContentSize().width > 50) label->setScale(50 / label->getContentSize().width);
-    Portrait(icons, name, 30, center + Vec2(33, 0));
-  }
-  root->addChild(icons, 0, "map-art");
+  root->setName("map-root");
+  Belfry(root, {480, 320}, 1, 70);
 }
 
 void PageGround(Node* parent) {
@@ -328,19 +330,35 @@ void BackButton(Node* parent, const std::function<void()>& action) {
 
 Label* MakeLabel(Node* parent, const std::string& text, int size,
                  const Vec2& position, const Color3B& color) {
-  auto label = GameLabel(text, size, size >= 28);
+  // 雾市和事件选牌先画标题再画说明，只有说明行使用卡表，读完即清除标记。
+  auto shop_card = parent->getChildByName("shop-card");
+  const bool shop_detail = shop_card && (color == palette::kText || color == palette::kMuted);
+  auto event_card = shop_detail ? nullptr : parent->getChildByName("event-card");
+  const bool event_detail = event_card && color == palette::kCyan;
+  const auto shown = shop_detail ? core::CardEffectText(core::GetCard(shop_card->getTag()))
+                   : event_detail ? core::CardEffectText(core::GetCard(event_card->getTag()))
+                   : text;
+  auto label = GameLabel(shown, size, size >= 28);
+  if (shop_detail) shop_card->setName("");
+  if (event_detail) {
+    event_card->setName("");
+    label->setDimensions(186, 54);
+    label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
+    label->setOverflow(Label::Overflow::SHRINK);
+  }
   label->setTextColor(Color4B(color));
   label->setPosition(position);
-  // 生命栏与数值标签是同级节点。只移动状态栏左侧两行，右侧数值仍靠右。
-  if (auto row = parent->getChildByName(position.x < 480 ? "hero-hud" : "enemy-hud")) {
-    const auto box = row->getBoundingBox();
-    if (box.containsPoint(position)) {
-      if (position.x < box.getMinX() + 50) {
-        label->setPositionX(box.getMinX() + 128);
-        if (position.y > box.getMidY()) Portrait(parent, text, 96, {box.getMinX() + 58, box.getMidY()});
-      } else if (position.x < box.getMidX()) {
-        label->setPositionX(box.getMaxX() - 76);
-      }
+  // 战斗顶部中间分两行，上面是重连提示，下面是队友状态或操作反馈。
+  if (parent->getChildByName("battle-shade") && position.y > 574 &&
+      position.x > 270 && position.x < 690) {
+    label->setPositionY(590);
+  }
+  if (auto hud = FindHud(parent, position)) {
+    const auto box = hud->getBoundingBox();
+    // 状态行由战斗场景居中排版，只有左上角名称需要给头像让位。
+    if (position.x < box.getMinX() + kPortraitSpace && position.y > box.getMidY()) {
+      label->setPositionX(position.x + kPortraitSpace);
+      Portrait(parent, text, 96, {box.getMinX() + 58, box.getMidY()});
     }
   }
   parent->addChild(label);
@@ -361,6 +379,18 @@ Label* MakeLeftLabel(Node* parent, const std::string& text, int size, float x, f
 
 Label* MakeTitle(Node* parent, const std::string& text, int size, Vec2 position, Color3B color) {
   auto label = GameLabel(text, size, true);
+  auto* scene = parent->getScene();
+  if (dynamic_cast<core::ShopScene*>(scene)) {
+    if (const auto* card = core::FindShopCard(text)) {
+      label->setName("shop-card");
+      label->setTag(card->id);
+    }
+  } else if (dynamic_cast<core::RoomScene*>(scene) && text.find(" · ") != std::string::npos) {
+    if (const auto* card = core::FindShopCard(text)) {
+      label->setName("event-card");
+      label->setTag(card->id);
+    }
+  }
   label->setTextColor(Color4B(color));
   label->setPosition(position);
   parent->addChild(label);
@@ -372,21 +402,26 @@ LayerColor* MakePanel(Node* parent, const Size& size, const Vec2& center,
   // LayerColor 以左下角定位。
   auto panel = LayerColor::create(color, size.width, size.height);
   panel->setPosition(center - Vec2(size.width / 2, size.height / 2));
-  // 战斗层用带描边的状态面板，生命条和头像沿用同一条左边界。
   if (size.equals({960, 640}) && color == Color4B(12, 24, 41, 255)) {
     Belfry(parent, center);
     panel->setName("battle-shade");
     panel->setOpacity(180);
-  } else if (parent->getChildByName("battle-shade")) {
-    if (size.equals({446, 116}) || size.equals({908, 92})) {
-      Surface(parent, size, center, {18, 34, 48, 230}, 21, true);
-      panel->setOpacity(0);
-      if (size.height == 116) panel->setName(center.x < 480 ? "hero-hud" : "enemy-hud");
-    } else if (size.height == 8 && center.y == 515) {
-      // 给头像留出 102 像素。前景和底槽同比缩短，残血时仍从左端起算。
-      panel->setPositionX(panel->getPositionX() + 102);
-      panel->setContentSize({size.width * 292.f / 394.f, size.height});
+  } else if (auto hud = FindHud(parent, center)) {
+    // 血槽和剩余血量共用左边距，按同一比例给头像让位。
+    const auto box = hud->getBoundingBox();
+    const float margin = panel->getPositionX() - box.getMinX();
+    const float full = box.size.width - 2 * margin;
+    if (full > kPortraitSpace) {
+      panel->setPositionX(panel->getPositionX() + kPortraitSpace);
+      panel->setContentSize({size.width * (full - kPortraitSpace) / full, size.height});
     }
+  } else if (auto shade = parent->getChildByName("battle-shade")) {
+    Surface(parent, size, center, {18, 34, 48, 230}, 21, true);
+    panel->setOpacity(0);
+    // 左右两栏分别显示角色和敌人，跨过中线的战斗日志不显示头像。
+    const float middle = shade->getBoundingBox().getMidX();
+    if (center.x + size.width / 2 <= middle) panel->setName("hero-hud");
+    if (center.x - size.width / 2 >= middle) panel->setName("enemy-hud");
   }
   parent->addChild(panel);
   return panel;
@@ -395,26 +430,29 @@ LayerColor* MakePanel(Node* parent, const Size& size, const Vec2& center,
 MenuItemLabel* MakeButton(Node* parent, const std::string& text, const Vec2& position,
                           const std::function<void()>& on_click, int size) {
   auto label = GameLabel(text, size, size >= 28);
-  auto item = AddItem(parent, label, position, on_click);
   const auto bounds = label->getContentSize();
-  // 大厅等独立场景使用玻璃胶囊，宽度随字号和文字增长。列表行内保留轻量文字按钮。
-  if (dynamic_cast<Scene*>(parent)) {
-    // 投票项由路线序号、敌人和推荐状态组成，在胶囊左侧显示对应头像。
-    for (const auto* name : {"史莱姆", "盗贼", "镜子"}) {
-      if (text.size() < 5 || text[0] < '1' || text[0] > '3' || text.find(name) == std::string::npos) continue;
-      StylePanelButton(item, 330, text.find("已推荐") == std::string::npos ? palette::kSecondary : palette::kPrimary);
-      Portrait(item, name, 38, {28, 24});
-      label->setPositionX(181);
-      return item;
-    }
-    const float width = std::max(size >= 20 ? 196.f : 140.f, bounds.width + 36);
-    StylePanelButton(item, width, size >= 22 ? palette::kPrimary : palette::kSecondary);
+  const bool primary = size >= 22;
+  auto action = on_click;
+  if (primary && parent->getChildByName("hero-hud")) {
+    // 换回合会重建按钮，防双击计时放在场景上，只拦截同名主按钮。
+    const auto key = "button-" + text;
+    action = [parent, key, on_click] {
+      if (parent->isScheduled(key)) return;
+      parent->scheduleOnce([](float) {}, .24f, key);
+      if (on_click) on_click();
+    };
+  }
+  auto item = AddItem(parent, label, position, action);
+  if (!dynamic_cast<Scene*>(parent)) {
+    item->setContentSize({bounds.width + 32, std::max(44.f, bounds.height + 12)});
+    label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
+    label->setPosition(item->getContentSize() / 2);
+    PressLight(item, 18);
     return item;
   }
-  item->setContentSize({bounds.width + 32, std::max(44.f, bounds.height + 12)});
-  label->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
-  label->setPosition(item->getContentSize() / 2);
-  PressLight(item, 18);
+
+  const float width = std::max(size >= 20 ? 196.f : 140.f, bounds.width + 36);
+  StylePanelButton(item, width, primary ? palette::kPrimary : palette::kSecondary);
   return item;
 }
 
@@ -449,7 +487,6 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
   const Color3B accent = card.type == core::CardType::kSkill
       ? palette::kCyan : palette::kOrange;
   auto title = GameLabel(card.name, 27, true);
-  // 整张牌共用一个点击区域。
   auto item = AddItem(parent, title, position, on_click);
   item->setContentSize({224, 344});
   item->setDisabledColor(on_click ? Color3B(161, 169, 181) : Color3B::WHITE);
@@ -458,10 +495,9 @@ MenuItemLabel* MakeBigCardButton(Node* parent, int card_id, const Vec2& position
   if (on_click) item->EnableCardHover();
   Surface(item, {224, 344}, {112, 172}, palette::kPanel, 21, true);
 
-  const auto art_path = core::CardArtPath(card_id);
   // 留出同样宽的画幅。需要附加说明时，裁去少量上下边缘，给最下行让位。
   const float height = extra.empty() ? 196 : 174;
-  RoundedArt(item, art_path, {204, height}, {112, 283 - height / 2}, 13, card_id == 15);
+  RoundedArt(item, core::CardArtPath(card_id), {204, height}, {112, 283 - height / 2}, 13, card_id == 15);
   title->setLocalZOrder(3);
   title->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
   title->setPosition(13, 311);
@@ -485,7 +521,6 @@ MenuItemLabel* MakePanelButton(Node* parent, const std::string& text, Vec2 cente
   return item;
 }
 
-// 在同一个玻璃底板上换色，保留按钮的按压、光斑和文字绘制顺序。
 void SetPanelButtonSelected(MenuItemLabel* button, bool selected) {
   auto panel = button->getChildByName("panel");
   auto fill = panel->getChildByName("fill");

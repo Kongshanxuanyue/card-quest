@@ -14,3 +14,6 @@ cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_cards,
                                const StartSolo& start_solo,
                                const std::function<void()>& open_relics = {},
                                const std::function<void()>& open_lobby = {});
+
+// 大厅由网络模块创建，进入场景时补充布局和连接状态。
+void DecorateLobby(cocos2d::Scene* scene);

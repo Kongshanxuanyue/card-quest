@@ -24,7 +24,6 @@ void Frost(cocos2d::Node* parent, cocos2d::Size size, cocos2d::Vec2 center, floa
            cocos2d::Vec2 art_center, float art_width);
 void RoundedArt(cocos2d::Node* parent, const std::string& path, cocos2d::Size size,
                 cocos2d::Vec2 center, float radius, bool align_top = false);
-void Portrait(cocos2d::Node* parent, const std::string& name, float edge, cocos2d::Vec2 center);
 void DecorateMap(cocos2d::Node* root);
 void PageGround(cocos2d::Node* parent);
 void Belfry(cocos2d::Node* parent, cocos2d::Vec2 center, float scale = 1, unsigned char opacity = 255);

@@ -1,7 +1,6 @@
 #include "MainMenu.h"
 
-#include <algorithm>
-#include <array>
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
@@ -11,77 +10,77 @@
 #include "SceneUtilInternal.h"
 #include "content/Content.h"
 #include "content/ContentInternal.h"
+#include "network/NetSession.h"
 #include "world/Run.h"
 
 namespace {
 using namespace cocos2d;
 using namespace palette;
+using namespace uiutil;
 
 void DeckList(Node* parent, const core::CharacterDef& role, float x, float top, float width) {
-  uiutil::MakeLeftLabel(parent, "初始牌组 · " + std::to_string(role.deck.size()) + " 张", 18, x, top, kCyan);
-  // 总张数取自原始牌组。这里按编号合并重复项，让玩家可以逐行比较两位角色的起始牌。
+  MakeLeftLabel(parent, "初始牌组 · " + std::to_string(role.deck.size()) + " 张", 18, x, top, kCyan);
+  // 同名牌合并展示，总数按实际张数算。
   std::map<int, int> copies;
   for (int id : role.deck) ++copies[id];
   int row = 0;
   for (const auto& entry : copies) {
     const float y = top - 35 - 27 * row++;
-    uiutil::RoundedArt(parent, core::CardArtPath(entry.first), {24, 24}, {x + 12, y - 2}, 5);
-    uiutil::MakeLeftLabel(parent, core::GetCard(entry.first).name, 17, x + 35, y, kText);
-    auto count = uiutil::MakeLeftLabel(parent, "× " + std::to_string(entry.second), 17, x + width, y, kMuted);
+    RoundedArt(parent, core::CardArtPath(entry.first), {24, 24}, {x + 12, y - 2}, 5);
+    MakeLeftLabel(parent, core::GetCard(entry.first).name, 17, x + 35, y, kText);
+    auto count = MakeLeftLabel(parent, "× " + std::to_string(entry.second), 17, x + width, y, kMuted);
     count->setAnchorPoint(Vec2::ANCHOR_MIDDLE_RIGHT);
   }
 }
 
 Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSolo& start) {
-  using namespace uiutil;
   const bool warden = role.id == core::CharacterId::kWarrior;
   auto pane = Node::create();
   scene->addChild(pane);
   Frost(pane, {872, 440}, {480, 292}, 30, {480, 320}, 960);
   RoundedArt(pane, warden ? "ui/warden.jpg" : "ui/herbalist.jpg",
              {294, 306}, {221, 327}, 22);
-  uiutil::MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
-  uiutil::MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
-  const auto style = warden ? "用架盾抵挡攻击，用撞钟步攻守兼备。" : "叠加中毒，或用催化提前引爆。";
-  uiutil::MakeLeftLabel(pane, style, 18, 404, 378, kText);
+  MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
+  MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
+  const auto style = warden ? "聚气增加能量，配合力量与易伤打出连击。" : "叠加中毒并过牌回能，用催化引爆毒层。";
+  MakeLeftLabel(pane, style, 18, 404, 378, kText);
   MakePanel(pane, {469, 1}, {638, 347}, kLine);
   DeckList(pane, role, 405, 315, 460);
-  // 两个角色共用同一个出发位置。选中的面板可见时，它的按钮才会收取点击。
-  auto enter = MakePanelButton(pane, "以" + role.name + "出发", {221, 123}, 274, kPrimary,
-      [id = role.id, start] { core::Run::Get().NewGame(id); start(id); });
-  if (role.deck.empty() || !start) {
-    enter->setEnabled(false);
-    uiutil::MakeLeftLabel(pane, "起始牌组为空，请检查卡表", 16, 405, 105, kOrange);
-  }
+  // 仅在点击出发时开局，切换角色只更换预览。
+  MakePanelButton(pane, "以" + role.name + "出发", {221, 123}, 274, kPrimary,
+      [id = role.id, start] {
+        core::Run::Get().NewGame(id);
+        start(id);
+      });
   return pane;
 }
 
 Scene* CharacterSelect(const StartSolo& start) {
-  using namespace uiutil;
   auto scene = Scene::create();
   Belfry(scene, {480, 320});
   MakePanel(scene, {960, 640}, {480, 320}, {8, 19, 30, 165});
   BackButton(scene, [] { Director::getInstance()->popScene(); });
-  uiutil::MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
-  uiutil::MakeLeftLabel(scene, "沿地图选路，战后选牌或跳过。带着剩余生命和遗物挑战首领。", 17, 48, 544, kMuted);
-  std::array<Node*, 2> panes = {{
-      CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start),
-      CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start)}};
-  panes[1]->setVisible(false);
-  MakeRoleTabs(scene, {803, 591}, 108, core::CharacterId::kWarrior, [panes](core::CharacterId role) {
-    const int index = role == core::CharacterId::kWarrior ? 0 : 1;
-    if (panes[index]->isVisible()) return;
-    panes[1-index]->setVisible(false);
-    panes[index]->setVisible(true);
-    panes[index]->stopAllActions();
-    panes[index]->setPosition(Vec2::ZERO);
-    Reveal(panes[index], 9);
-  });
-  Reveal(panes[0]);
+  MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
+  MakeLeftLabel(scene, "沿随机路线攀登十五层钟楼，经历战斗、精英、事件、歇脚与雾市；也可在地图切换八层快速模式。", 17, 48, 544, kMuted);
+  auto warrior = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start);
+  auto herbalist = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start);
+  herbalist->setVisible(false);
+  Reveal(warrior);
+  MakeRoleTabs(scene, {803, 591}, 108, core::CharacterId::kWarrior,
+      [warrior, herbalist](core::CharacterId id) {
+        const bool is_warrior = id == core::CharacterId::kWarrior;
+        auto selected = is_warrior ? warrior : herbalist;
+        if (selected->isVisible()) return;
+        warrior->setVisible(is_warrior);
+        herbalist->setVisible(!is_warrior);
+        selected->stopAllActions();
+        selected->setPosition(Vec2::ZERO);
+        Reveal(selected, 9);
+      });
   return scene;
 }
 
-// 四个入口共用一份选择状态：悬停预览，点击后记住选择，弹出子页面时恢复选择。
+// chosen_ 记住点击的入口，highlighted_ 记录当前高亮。
 class MenuDock final : public Node {
  public:
   CREATE_FUNC(MenuDock);
@@ -89,21 +88,20 @@ class MenuDock final : public Node {
   bool init() override {
     if (!Node::init()) return false;
     const Rect dock(48, 49, 864, 86);
-    uiutil::Frost(this, dock.size, {dock.getMidX(), dock.getMidY()}, 38, {480, 320}, 960);
+    Frost(this, dock.size, {dock.getMidX(), dock.getMidY()}, 38, {480, 320}, 960);
     auto mouse = EventListenerMouse::create();
     mouse->onMouseMove = [this, dock](EventMouse* event) {
       const auto point = convertToNodeSpace({event->getCursorX(), event->getCursorY()});
-      // 经过胶囊间隙或内边距时保留当前预览，离开整条玻璃栏才恢复上次点击的入口。
+      // 跨过按钮间隙时保持高亮，离开菜单再恢复点击项。
       if (!dock.containsPoint(point)) {
         Highlight(chosen_);
         return;
       }
-      for (size_t i = 0; i < options_.size(); ++i) {
-        const auto button = options_[i];
-        if (button->getBoundingBox().containsPoint(point)) {
-          Highlight(button->isEnabled() ? i : chosen_);
-          return;
-        }
+      for (auto button : options_) {
+        if (!button->getBoundingBox().containsPoint(point)) continue;
+        if (button->isEnabled()) Highlight(button);
+        else Highlight(chosen_);
+        return;
       }
     };
     getEventDispatcher()->addEventListenerWithSceneGraphPriority(mouse, this);
@@ -111,62 +109,117 @@ class MenuDock final : public Node {
   }
 
   void AddOption(const std::string& name, const std::function<void()>& open, bool enabled = true) {
-    const size_t index = options_.size();
-    // 胶囊等宽、间隔 12；控件本身负责光斑、按压回弹和整块点击。
-    auto button = uiutil::MakePanelButton(this, name, {168.f + 208.f * index, 92}, 196, kSecondary,
-        [this, index, open] {
-          chosen_ = index;
-          Highlight(index);
-          if (open) open();
-        });
+    const float x = 168.f + 208.f * options_.size();
+    auto button = MakePanelButton(this, name, {x, 92}, 196, kSecondary, {});
+    button->setEnabled(enabled && open);
+    button->setCallback([this, button, open](Ref*) {
+      chosen_ = button;
+      Highlight(button);
+      if (open) open();
+    });
     options_.push_back(button);
-    uiutil::SetPanelButtonSelected(button, index == chosen_);
-    button->setEnabled(enabled);
+    if (!chosen_) {
+      chosen_ = button;
+      Highlight(button);
+    }
   }
 
  private:
   std::vector<MenuItemLabel*> options_;
-  size_t chosen_ = 0;
-  size_t highlighted_ = 0;
+  MenuItemLabel* chosen_ = nullptr;
+  MenuItemLabel* highlighted_ = nullptr;
 
-  void Highlight(size_t index) {
-    if (index == highlighted_) return;
-    uiutil::SetPanelButtonSelected(options_[highlighted_], false);
-    uiutil::SetPanelButtonSelected(options_[index], true);
-    highlighted_ = index;
+  void Highlight(MenuItemLabel* button) {
+    if (button == highlighted_) return;
+    if (highlighted_) SetPanelButtonSelected(highlighted_, false);
+    SetPanelButtonSelected(button, true);
+    highlighted_ = button;
   }
 };
+
+void StyleLobbyItem(MenuItemLabel* item) {
+  auto label = dynamic_cast<Label*>(item->getLabel());
+  if (!label) return;
+  // 搜索时房间名为空，按标签预留的尺寸设置点击范围。
+  if (item->getContentSize().width == 0) item->setContentSize(label->getDimensions());
+
+  // 连接中断时停用准备和开始按钮。是否已准备由大厅判断。
+  if (label->getString() != "开始章节" && label->getString() != "准备") return;
+  item->setCascadeOpacityEnabled(true);
+  item->schedule([item](float) {
+    if (!item->isVisible()) return;
+    const bool online = net::NetSession::Get().State() == net::NetSession::LinkState::kConnected;
+    if (online == item->isEnabled()) return;
+    item->setEnabled(online);
+    item->setOpacity(online ? 255 : 114);
+  }, "lobby-connection");
+}
 }  // 匿名命名空间
 
 // 单人选角和图鉴叠放在主菜单上，返回时保留入口的选中状态。
 cocos2d::Scene* CreateMainMenu(const std::function<void()>& open_cards, const StartSolo& start,
                                const std::function<void()>& open_relics,
                                const std::function<void()>& open_lobby) {
-  auto scene = cocos2d::Scene::create();
-  uiutil::MakePanel(scene, {960, 640}, {480, 320}, kInk);
-  uiutil::Belfry(scene, {480, 320});
+  auto scene = Scene::create();
+  MakePanel(scene, {960, 640}, {480, 320}, kInk);
+  Belfry(scene, {480, 320});
   auto shade = LayerGradient::create({9, 20, 32, 0}, {6, 14, 24, 148}, {0, -1});
   scene->addChild(shade);
   auto hero = Node::create();
   scene->addChild(hero);
-  // 标题落在钟楼左侧的暗部，副标题与菜单分开排版，避免遮挡右侧铜钟。
-  auto title = uiutil::MakeLeftLabel(hero, "雾钟塔", 102, 94, 371, kText);
+  auto title = MakeLeftLabel(hero, "雾钟塔", 102, 94, 371, kText);
   title->enableShadow({3, 13, 25, 205}, {2, -5});
-  uiutil::MakePanel(hero, {49, 2}, {128, 276}, Color4B(kOrange));
-  uiutil::MakeLeftLabel(hero, "卡组构筑  ·  钟楼冒险", 18, 170, 279, kCyan);
-  uiutil::Reveal(hero, 16);
+  MakePanel(hero, {49, 2}, {128, 276}, Color4B(kOrange));
+  MakeLeftLabel(hero, "卡组构筑  ·  钟楼冒险", 18, 170, 279, kCyan);
+  Reveal(hero, 16);
   auto dock = MenuDock::create();
   scene->addChild(dock);
   const auto& roles = core::Characters();
-  const bool ready = roles.size() == 2 && std::all_of(roles.begin(), roles.end(),
-      [](const core::CharacterDef& role) { return !role.deck.empty(); });
+  const bool ready = roles.size() == 2 && !roles[0].deck.empty() && !roles[1].deck.empty();
   dock->AddOption("开始冒险", [start] {
     Director::getInstance()->pushScene(CharacterSelect(start));
   }, ready && start);
-  dock->AddOption("联机大厅", open_lobby, ready && open_lobby);
-  dock->AddOption("卡牌图鉴", open_cards, static_cast<bool>(open_cards));
-  dock->AddOption("遗物图鉴", open_relics, static_cast<bool>(open_relics));
-  if (!ready) uiutil::MakeLeftLabel(scene, "无法读取初始牌组，请检查 cards/cards.json", 16, 60, 155, kOrange);
-  uiutil::Reveal(dock, 14);
+  dock->AddOption("联机大厅", open_lobby, ready);
+  dock->AddOption("卡牌图鉴", open_cards);
+  dock->AddOption("遗物图鉴", open_relics);
+  if (!ready) MakeLeftLabel(scene, "无法读取初始牌组，请检查 cards/cards.json", 16, 60, 155, kOrange);
+  Reveal(dock, 14);
   return scene;
+}
+
+void DecorateLobby(cocos2d::Scene* scene) {
+  // 只处理大厅根节点的控件，房间列表和连接逻辑仍由大厅管理。
+  LayerColor* background = nullptr;
+  for (auto child : scene->getChildren()) {
+    if (auto layer = dynamic_cast<LayerColor*>(child)) background = layer;
+  }
+  if (!background || background->getChildByName("lobby-panel")) return;
+  for (auto child : scene->getChildren()) {
+    if (auto label = dynamic_cast<Label*>(child)) {
+      if (label->getPositionY() >= 515 || std::abs(label->getPositionX() - 480) >= 10) continue;
+      label->enableWrap(false);
+      label->setDimensions(424, 28);
+      label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
+      label->setOverflow(Label::Overflow::SHRINK);
+    }
+    if (auto menu = dynamic_cast<Menu*>(child)) {
+      for (auto node : menu->getChildren()) {
+        if (auto item = dynamic_cast<MenuItemLabel*>(node)) StyleLobbyItem(item);
+      }
+    }
+  }
+  PageGround(background);
+  Surface(background, {456, 414}, {480, 308}, kPanel, 26, true)->setName("lobby-panel");
+  MakeLeftLabel(background, "加入方式", 21, 744, 468, kCyan);
+  MakeLeftLabel(background, "同机双开可直接加入。", 16, 744, 425, kText);
+  MakeLeftLabel(background, "局域网可点选左侧房间，\n或用退格键清空地址，\n输入房主的 IPv4 地址。",
+                16, 744, 368, kMuted, {199, 80});
+  for (const auto& role : core::Characters()) {
+    const bool warrior = role.id == core::CharacterId::kWarrior;
+    const float x = warrior ? 126.f : 834.f;
+    RoundedArt(background, warrior ? "ui/warden.jpg" : "ui/herbalist.jpg",
+               {194, 134}, {x, 231}, 20, true);
+    MakeTitle(background, role.name, 22, {x, 140}, kText);
+    MakeLabel(background, warrior ? "留盾 · 易伤 · 连击" : "叠毒 · 催化 · 回能", 16, {x, 109}, kCyan);
+  }
 }
