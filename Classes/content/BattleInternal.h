@@ -22,6 +22,8 @@ class Player {
   int max_hp() const;
   int block() const;
   int energy() const;
+  int strength() const;
+  bool retaining_block() const;
   bool ended() const;
   const std::vector<std::string>& relics() const;
   const std::vector<int>& hand() const;
@@ -37,6 +39,8 @@ class Player {
 
  private:
   friend class Battle;
+  int RelicValue(RelicTrigger trigger, RelicEffect effect) const;
+  void Heal(int amount);
   // 快照只提供张数，客户端没有牌堆顺序。
   int remote_draw_ = -1;
   int remote_discard_ = -1;
@@ -46,6 +50,8 @@ class Player {
   int max_hp_;
   int block_ = 0;
   int energy_ = 0;
+  int strength_ = 0;
+  bool retaining_block_ = false;
   bool ended_ = false;
   std::vector<std::string> relics_;
   BattleDeck deck_;
@@ -61,6 +67,8 @@ class Enemy {
   int max_hp() const;
   int block() const;
   int poison() const;
+  int vulnerable() const;
+  void ReactToCard(CardType type);
   // 敌人没有配置行动时返回 nullptr。
   const Intent* intent() const;
   std::string IntentText() const;
@@ -79,6 +87,8 @@ class Enemy {
   int block_ = 0;
   int strength_ = 0;
   int poison_ = 0;
+  int vulnerable_ = 0;
+  bool mirror_ = false;
   std::vector<Intent> pattern_;
   std::size_t intent_index_ = 0;
 };
