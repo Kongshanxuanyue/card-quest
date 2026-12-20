@@ -82,6 +82,7 @@ Scene* HostMap() {
   return core::CreateMapScene(true, [] {
     auto battle = core::CreateHostBattleScene(FinishHostBattle);
     if (!battle) {
+      Run::Get().CancelFailedBattleStart();
       auto retry = HostMap();
       uiutil::MakeLabel(retry, "无法开战，请检查角色、牌组和敌人", 18, {480, 100});
       Replace(retry);
@@ -108,21 +109,20 @@ void ClientPage(const std::string& line) {
         rewards.SetMode(net::RewardNet::Mode::kClient);
         rewards.SendChoice(index);
       });
-  // [C集成-04] C（刘建韬）：只取奖励阶段消息，MAP 留给下一层地图。
+  // RewardNet::Poll 不分发 MAP。只读到下一页为止，后续消息交给新场景。
   scene->schedule([](float) {
     std::string message;
-    while (net::NetSession::Get().TakeIf("MAP|", &message)) {
-      if (Run::Get().ApplyMap(message)) {
+    while (net::NetSession::Get().Poll(&message)) {
+      if (message.rfind("MAP|", 0) == 0 && Run::Get().ApplyMap(message)) {
         uiutil::ClearRewardChoice();
         Replace(core::CreateSyncedClientMap(WaitForBattle));
         return;
       }
-    }
-    while (net::NetSession::Get().TakeIf("REWARD|", &message) ||
-           net::NetSession::Get().TakeIf("RESULT|", &message)) {
-      // 重连时 D 的奖励页会按本轮已确认的下标重发选择。
-      ClientPage(message);
-      return;
+      if (message.rfind("REWARD|", 0) == 0 || message.rfind("RESULT|", 0) == 0) {
+        // 重连时 D 的奖励页会按本轮已确认的下标重发选择。
+        ClientPage(message);
+        return;
+      }
     }
   }, "client_reward");
   Replace(scene);
@@ -132,20 +132,21 @@ void WaitForBattle() {
   uiutil::ClearRewardChoice();
   auto scene = Scene::create();
   uiutil::MakeLabel(scene, "等待主机同步战斗", 22, {480, 320});
-  // [C集成-04] C（刘建韬）：地图已消费 BATTLE，这里只取第一条 STATE 交给 A。
+  // 地图已消费 BATTLE，A 的客户端入口需要第一条有效 STATE 的正文。
   scene->schedule([](float) {
     std::string line;
-    while (net::NetSession::Get().TakeIf("STATE ", &line)) {
-      auto battle = core::CreateClientBattleScene(line.substr(6), Run::Get().floor(),
-                                                   ClientPage);
-      if (!battle) continue;
-      Replace(battle);
-      return;
-    }
-    while (net::NetSession::Get().TakeIf("REWARD|", &line) ||
-           net::NetSession::Get().TakeIf("RESULT|", &line)) {
-      ClientPage(line);
-      return;
+    while (net::NetSession::Get().Poll(&line)) {
+      if (line.rfind("STATE ", 0) == 0) {
+        auto battle = core::CreateClientBattleScene(line.substr(6), Run::Get().floor(),
+                                                     ClientPage);
+        if (!battle) continue;
+        Replace(battle);
+        return;
+      }
+      if (line.rfind("REWARD|", 0) == 0 || line.rfind("RESULT|", 0) == 0) {
+        ClientPage(line);
+        return;
+      }
     }
   }, "first_battle_state");
   Replace(scene);
