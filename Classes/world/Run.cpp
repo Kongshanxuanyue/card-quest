@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "RunInternal.h"
+
 #include "NodeProtocol.h"
 #include "Shop.h"
 #include "EventOffer.h"
@@ -28,6 +29,11 @@ RunPlayer MakeRunPlayer(CharacterId id) {
   player.deck = character.deck;
   player.relics = character.relics;
   return player;
+}
+
+// [C集成-07] C（刘建韬）：房间操作默认走主机席位，非法席位回退到 0，避免越界。
+int SeatIndex(const std::vector<RunPlayer>& players, int seat) {
+  return seat >= 0 && seat < static_cast<int>(players.size()) ? seat : 0;
 }
 
 const MapNode* FindMapNode(const std::vector<std::vector<MapNode>>& map,
@@ -81,26 +87,49 @@ bool ParseNodeIndex(const std::string& text, int& index) {
   return ParseNumber(text, index);
 }
 
-bool ParseFloor(const std::string& text, int floor, std::vector<MapNode>& nodes) {
-  const bool boss = floor == tower::quick_levels - 1;
+bool IsCombatNode(NodeType type) {
+  return type == NodeType::kBattle || type == room::kElite || type == NodeType::kBoss;
+}
+
+// MAP 用“类型:敌人ID”编码节点；非战斗节点后半段为空。
+const char* NodeTypeTag(NodeType type) {
+  switch (type) {
+    case NodeType::kBoss: return "boss";
+    case room::kElite: return "elite";
+    case room::kShop: return "shop";
+    case room::kEvent: return "event";
+    case room::kRest: return "rest";
+    default: return "battle";
+  }
+}
+
+bool ParseFloor(const std::string& text, std::vector<MapNode>& nodes) {
   const auto entries = SplitFields(text, ',');
   if (entries.size() != nodes.size()) {
     return false;
   }
-  const auto candidates = EnemyIdsForFloor(floor);
-  const std::string prefix = boss ? "boss:" : "battle:";
   std::size_t index = 0;
   for (const auto& entry : entries) {
-    if (entry.compare(0, prefix.size(), prefix) != 0) {
+    const auto colon = entry.find(':');
+    if (colon == std::string::npos) {
       return false;
     }
-    const auto id = entry.substr(prefix.size());
-    if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) {
+    const auto tag = entry.substr(0, colon);
+    const auto payload = entry.substr(colon + 1);
+    NodeType type = NodeType::kBattle;
+    if (tag == "battle") type = NodeType::kBattle;
+    else if (tag == "boss") type = NodeType::kBoss;
+    else if (tag == "elite") type = room::kElite;
+    else if (tag == "shop") type = room::kShop;
+    else if (tag == "event") type = room::kEvent;
+    else if (tag == "rest") type = room::kRest;
+    else return false;
+    if (!IsCombatNode(type) && !payload.empty()) {
       return false;
     }
     auto& node = nodes[index++];
-    node.type = boss ? NodeType::kBoss : NodeType::kBattle;
-    node.enemy_id = id;
+    node.type = type;
+    node.enemy_id = payload;
   }
   return true;
 }
@@ -334,6 +363,7 @@ void Run::NewGame(CharacterId id, unsigned seed) {
 }
 
 bool Run::quick_mode() const { return impl_->layout == Layout::kQuick; }
+bool Run::cooperative() const { return impl_->cooperative; }
 
 int Run::source_level() const {
   if (floor() < 0 || floor() >= floor_count()) return 0;
@@ -409,20 +439,12 @@ bool Run::AdvancePreview(int index) {
 void Run::NewCoopGame(CharacterId host, unsigned seed) {
   Impl next;
   next.cooperative = true;
+  next.tower = true;  // 联机也使用十五层塔，房间票据和房间节点都按塔规则处理
   next.seed = next.last_seed = seed ? seed : std::max(1u, std::random_device{}());
-  next.layout = Layout::kQuick;
+  next.layout = Layout::kSeeded;
   next.tower_version = kTowerVersion;
-  next.map = tower::QuickMap();
-  std::mt19937 random(next.seed);
-  for (int f = 0; f < tower::quick_levels; ++f) {
-    const auto pool = EnemyIdsForFloor(f);
-    if (pool.empty()) return;
-    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
-    for (auto& node : next.map[f]) {
-      node.type = f == tower::quick_levels - 1 ? NodeType::kBoss : NodeType::kBattle;
-      node.enemy_id = pool[pick(random)];
-    }
-  }
+  next.map = tower::Generate(next.seed, next.tower_fallback, tower::Valid);
+  // 战斗节点的敌人由 ChooseNode 按层生成，MAP 只同步结构，避免提前固定敌人。
   next.players.push_back(MakeRunPlayer(host));
   *impl_ = std::move(next);
 }
@@ -594,7 +616,9 @@ std::string Run::SerializeReward() const {
 }
 
 bool Run::ApplyReward(const std::string& line) {
-  if (impl_->preview || impl_->tower || boss_floor()) return false;
+  // 联机也用 tower 标记来支持房间票据，不能把联机局当成单人塔拒掉。
+  // [C集成-07] C（刘建韬）：联机塔允许奖励结算，只有单人塔继续拒绝。
+  if (impl_->preview || (impl_->tower && !impl_->cooperative) || boss_floor()) return false;
   const auto fields = SplitFields(line, '|');
   const std::size_t seats = impl_->cooperative ? 2u : 1u;
   if (fields.size() != 9 || fields[0] != "REWARD" || impl_->chapter_finished ||
@@ -671,6 +695,12 @@ void Run::TakeReward(int host_index, int client_index) {
   }
 
   // 先为双方选中的牌预留空间，再统一写入奖励并推进。
+  // [C集成-07] C（刘建韬）：铜钱按已完成层数结算，主机和客户端必须用同一公式，
+  // 否则 MAP 会把客户端铜钱覆盖回旧值。
+  const int coins = kStartingCoins + (floor() + 1) * kBattleCoins;
+  for (auto& player : impl_->players) {
+    player.coins = coins;
+  }
   for (std::size_t i = 0; i < impl_->reward_cards.size(); ++i) {
     if (choices[i] >= 0) {
       auto& deck = impl_->players[i].deck;
@@ -701,42 +731,53 @@ bool Run::CompleteRoom(NodeType expected, RoomTicket ticket) {
   return true;
 }
 
-const ShopStock* Run::shop(RoomTicket ticket) const {
+const ShopStock* Run::shop(RoomTicket ticket, int) const {
   return ticket && ticket == room_ticket() && current_node_type() == room::kShop
       ? &impl_->shop : nullptr;
 }
 
-bool Run::BuyShopItem(RoomTicket ticket, int index) {
-  return shop(ticket) && impl_->shop.Buy(impl_->players.front(), index);
+// [C集成-07] C（刘建韬）：按席位购买，主机/客户端各自结算。
+bool Run::BuyShopItem(RoomTicket ticket, int index, int seat) {
+  const int actual = SeatIndex(impl_->players, seat);
+  return shop(ticket) && impl_->shop.Buy(impl_->players[actual], index);
 }
 
-bool Run::RemoveShopCard(RoomTicket ticket, int index) {
-  return shop(ticket) && impl_->shop.Remove(impl_->players.front(), index);
+// [C集成-07] C（刘建韬）：按席位移除卡牌。
+bool Run::RemoveShopCard(RoomTicket ticket, int index, int seat) {
+  const int actual = SeatIndex(impl_->players, seat);
+  return shop(ticket) && impl_->shop.Remove(impl_->players[actual], index);
 }
 
 bool Run::LeaveShop(RoomTicket ticket) { return CompleteRoom(room::kShop, ticket); }
-const EventOffer* Run::event_offer(RoomTicket ticket) const {
+const EventOffer* Run::event_offer(RoomTicket ticket, int) const {
   return ticket && ticket == room_ticket() && current_node_type() == room::kEvent
       ? &impl_->event : nullptr;
 }
 
-bool Run::ResolveEvent(RoomTicket ticket, EventAction action, int target) {
+// [C集成-07] C（刘建韬）：事件按席位结算并记录诊断日志。
+bool Run::ResolveEvent(RoomTicket ticket, EventAction action, int target, int seat) {
   const auto* offer = event_offer(ticket);
   if (!offer) return false;
-  auto next = impl_->players.front();
-  if (!offer->Apply(next, action, target) || !CompleteRoom(room::kEvent, ticket)) return false;
-  impl_->players.front() = std::move(next);
+  const int actual = SeatIndex(impl_->players, seat);
+  auto next = impl_->players[actual];
+  const bool applied = offer->Apply(next, action, target);
+  const bool completed = applied && CompleteRoom(room::kEvent, ticket);
+  if (!completed) return false;
+  impl_->players[actual] = std::move(next);
   ++impl_->events_seen;
   return true;
 }
 
-bool Run::CompleteEvent(RoomTicket ticket) {
-  return ResolveEvent(ticket, EventAction::kLeave);
+bool Run::CompleteEvent(RoomTicket ticket, int seat) {
+  return ResolveEvent(ticket, EventAction::kLeave, -1, seat);
 }
 
-bool Run::ConfirmRest(RoomTicket ticket) {
+// [C集成-07] C（刘建韬）：休息只恢复当前席位角色。
+bool Run::ConfirmRest(RoomTicket ticket, int seat) {
   if (!CompleteRoom(room::kRest, ticket)) return false;
-  auto& player = impl_->players.front();
+  // 每个席位只恢复自己的角色，联机时由客户端同步自己的状态。
+  const int actual = SeatIndex(impl_->players, seat);
+  auto& player = impl_->players[actual];
   player.hp += RestAmount(player);
   return true;
 }
@@ -758,8 +799,10 @@ bool Run::CanEnterNode(int index) const {
   return impl_->CanSelect() && Reachable(impl_->map, floor(), arrived_node(), index);
 }
 
-void Run::ChooseNode(int index) {
+// [C集成-07] C（刘建韬）：按席位打开房间，联机双方各自初始化自己的商店/事件。
+void Run::ChooseNode(int index, int seat) {
   if (!CanEnterNode(index)) return;
+  const int actual = SeatIndex(impl_->players, seat);
   auto& node = impl_->map[floor()][index];
   const auto* route = node_protocol::FindRoute(node.type);
   if (!route) return;
@@ -771,7 +814,12 @@ void Run::ChooseNode(int index) {
         const auto& past = impl_->map[f][impl_->visited[f]];
         if (past.type == node.type) recent.insert(recent.begin(), past.enemy_id);
       }
-      const auto pool = TowerEnemyPool(source_level(), node.type, recent);
+      auto pool = TowerEnemyPool(source_level(), node.type, recent);
+      if (pool.empty() && node.type != NodeType::kBattle) {
+        // [C集成-07] C（刘建韬）：精英/首领在部分楼层没有专属配置，
+        // 退回普通战敌人，避免联机等不到 BATTLE。
+        pool = TowerEnemyPool(source_level(), NodeType::kBattle, recent);
+      }
       if (pool.empty()) return;
       std::seed_seq salt{seed(), 0x454e4du, static_cast<unsigned>(node.node_id)};
       std::mt19937 random(salt);
@@ -782,9 +830,10 @@ void Run::ChooseNode(int index) {
     if (enemy.hp <= 0 || enemy.pattern.empty()) return;
   }
   if (node.type == room::kShop) {
-    impl_->shop = ShopStock::Open(impl_->players.front(), seed(), node.node_id);
+    impl_->shop = ShopStock::Open(impl_->players[actual], seed(), node.node_id);
   } else if (node.type == room::kEvent) {
-    impl_->event = EventOffer::Open(impl_->players.front().id, seed(), impl_->events_seen, node.node_id);
+    impl_->event =
+        EventOffer::Open(impl_->players[actual].id, seed(), impl_->events_seen, node.node_id);
   }
   impl_->chosen_node = index;
   impl_->boss_hp_seats = 0;
@@ -815,7 +864,7 @@ void Run::SetVote(int index) {
 int Run::vote_node() const { return impl_->vote_node; }
 
 std::string Run::SerializeMap() const {
-  if (impl_->preview || impl_->tower) return {};
+  if (impl_->preview || (impl_->tower && !impl_->cooperative)) return {};
   std::string snapshot = "MAP|" + std::to_string(floor()) + '|' +
                          std::to_string(seed()) + '|' +
                          std::to_string(vote_node()) + '|' +
@@ -827,21 +876,22 @@ std::string Run::SerializeMap() const {
         snapshot += ',';
       }
       const auto& node = nodes[i];
-      // 基础版协议不能把精英或非战斗节点误报成普通战斗。
-      if (node.type != NodeType::kBattle && node.type != NodeType::kBoss) return {};
-      snapshot += node.type == NodeType::kBoss ? "boss:" : "battle:";
+      // 联机十五层包含战斗、精英、首领、商店、事件和休息，全部按类型编码。
+      snapshot += NodeTypeTag(node.type);
+      snapshot += ':';
       snapshot += node.enemy_id;
     }
   }
+  // [C集成-07] C（刘建韬）：玩家段增加铜钱，客户端据此显示同层收益。
   for (const auto& player : impl_->players) {
     snapshot += '|' + player.name + ';' + std::to_string(player.hp) + ';' +
-                std::to_string(player.max_hp);
+                std::to_string(player.max_hp) + ';' + std::to_string(player.coins);
   }
   return snapshot;
 }
 
 bool Run::ApplyMap(const std::string& line) {
-  constexpr std::size_t kFirstPlayer = 5 + tower::quick_levels;
+  constexpr std::size_t kFirstPlayer = 5 + tower::levels;
   const auto fields = SplitFields(line, '|');
   if ((fields.size() != kFirstPlayer + 1 && fields.size() != kFirstPlayer + 2) ||
       fields[0] != "MAP" || line.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
@@ -850,17 +900,19 @@ bool Run::ApplyMap(const std::string& line) {
 
   Impl next;
   int arrived = -1;
-  if (!ParseNumber(fields[1], next.floor) || next.floor >= tower::quick_levels ||
+  if (!ParseNumber(fields[1], next.floor) || next.floor >= tower::levels ||
       !ParseNumber(fields[2], next.seed) || next.seed == 0 ||
       !ParseNodeIndex(fields[3], next.vote_node) || !ParseNodeIndex(fields[4], arrived)) {
     return false;
   }
   next.last_seed = next.seed;
-  next.layout = Layout::kQuick;
+  next.layout = Layout::kSeeded;
+  next.tower = true;
+  next.cooperative = fields.size() == kFirstPlayer + 2;
   next.tower_version = kTowerVersion;
-  next.map = tower::QuickMap();
-  for (int f = 0; f < tower::quick_levels; ++f) {
-    if (!ParseFloor(fields[5 + f], f, next.map[f])) {
+  next.map = tower::Generate(next.seed, next.tower_fallback, tower::Valid);
+  for (int f = 0; f < tower::levels; ++f) {
+    if (!ParseFloor(fields[5 + f], next.map[f])) {
       return false;
     }
   }
@@ -886,7 +938,7 @@ bool Run::ApplyMap(const std::string& line) {
 
   for (std::size_t i = kFirstPlayer; i < fields.size(); ++i) {
     const auto parts = SplitFields(fields[i], ';');
-    if (parts.size() != 3 || parts[0].empty()) {
+    if ((parts.size() != 3 && parts.size() != 4) || parts[0].empty()) {
       return false;
     }
     // MAP 没有牌组和遗物。同局保留已同步的数据，首次按角色名匹配初始配置。
@@ -902,18 +954,75 @@ bool Run::ApplyMap(const std::string& line) {
         }
       }
     }
-    // 联机地图 没有消费节点，按已完成层数恢复，不改变原 MAP 字段。
-    player.coins = kStartingCoins + next.floor * kBattleCoins;
+    // 联机地图没有消费节点，旧格式按已完成层数恢复；新格式直接带铜钱。
     player.name = parts[0];
     if (!ParseNumber(parts[1], player.hp) || !ParseNumber(parts[2], player.max_hp) ||
         player.max_hp == 0 || player.hp > player.max_hp) {
       return false;
+    }
+    // [C集成-07] C（刘建韬）：MAP 带铜钱，跨层后双方铜钱保持一致。
+    if (parts.size() == 4) {
+      if (!ParseNumber(parts[3], player.coins) || player.coins < 0) return false;
+    } else {
+      player.coins = kStartingCoins + next.floor * kBattleCoins;
     }
     next.players.push_back(std::move(player));
   }
 
   // 整条消息通过校验后再替换，同时清掉上一战的选择和待领奖状态。
   *impl_ = std::move(next);
+  return true;
+}
+
+// [C集成-07] C（刘建韬）：客户端房间结束后同步自己的席位状态。
+std::string Run::SerializePlayerState(int seat) const {
+  const int actual = SeatIndex(impl_->players, seat);
+  const auto& player = impl_->players[actual];
+  std::string snapshot = "ROOM_STATE|" + std::to_string(actual) + '|' +
+                         std::to_string(player.coins) + '|' + std::to_string(player.hp) + '|' +
+                         std::to_string(player.max_hp) + '|';
+  for (std::size_t i = 0; i < player.relics.size(); ++i) {
+    if (i != 0) snapshot += ',';
+    snapshot += player.relics[i];
+  }
+  snapshot += '|';
+  for (std::size_t i = 0; i < player.deck.size(); ++i) {
+    if (i != 0) snapshot += ',';
+    snapshot += std::to_string(player.deck[i]);
+  }
+  return snapshot;
+}
+
+// [C集成-07] C（刘建韬）：主机合并客户端房间结算结果。
+bool Run::ApplyPlayerState(const std::string& line) {
+  const auto fields = SplitFields(line, '|');
+  if (fields.size() != 7 || fields[0] != "ROOM_STATE") return false;
+  int seat = 0;
+  int coins = 0;
+  int hp = 0;
+  int max_hp = 0;
+  if (!ParseNumber(fields[1], seat) || seat < 0 ||
+      seat >= static_cast<int>(impl_->players.size()) || !ParseNumber(fields[2], coins) ||
+      coins < 0 || !ParseNumber(fields[3], hp) || !ParseNumber(fields[4], max_hp) ||
+      max_hp <= 0 || hp < 0 || hp > max_hp) {
+    return false;
+  }
+  std::vector<std::string> relics;
+  if (!fields[5].empty()) {
+    for (const auto& id : SplitFields(fields[5], ',')) {
+      if (id.empty() || GetRelic(id).id != id) return false;
+      relics.push_back(id);
+    }
+  }
+  std::vector<int> deck;
+  if (!ParseCardIds(fields[6], deck)) return false;
+
+  auto& player = impl_->players[static_cast<std::size_t>(seat)];
+  player.coins = coins;
+  player.hp = hp;
+  player.max_hp = max_hp;
+  player.relics = std::move(relics);
+  player.deck = std::move(deck);
   return true;
 }
 

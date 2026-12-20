@@ -92,6 +92,8 @@ class Run {
   // 默认按种子生成，固定模板供已知路线的回归测试使用。
   enum class Layout { kSeeded, kFixed, kQuick };
   bool quick_mode() const;
+  // [C集成-07] C（刘建韬）：联机双人局：房间节点由主机处理，MAP 会同步给客户端。
+  bool cooperative() const;
   int source_level() const;  // 当前节点采用的原版楼层规则，从 1 起算。
   void StartTowerRun(CharacterId id, unsigned seed, Layout layout = Layout::kSeeded);
   unsigned tower_version() const;
@@ -106,18 +108,22 @@ class Run {
   const std::vector<std::vector<MapNode>>& map() const;
   const std::vector<RunPlayer>& players() const;
 
-  void ChooseNode(int index);
+  // [C集成-07] C（刘建韬）：房间操作按席位结算，seat 默认 0 表示主机。
+  void ChooseNode(int index, int seat = 0);
   // 打开房间时保存编号，回调须传回原编号，防止旧页面误结算新节点。
   using RoomTicket = unsigned long long;
   RoomTicket room_ticket() const;
-  const ShopStock* shop(RoomTicket ticket) const;
-  bool BuyShopItem(RoomTicket ticket, int index);
-  bool RemoveShopCard(RoomTicket ticket, int index);
+  const ShopStock* shop(RoomTicket ticket, int seat = 0) const;
+  bool BuyShopItem(RoomTicket ticket, int index, int seat = 0);
+  bool RemoveShopCard(RoomTicket ticket, int index, int seat = 0);
   bool LeaveShop(RoomTicket ticket);
-  const EventOffer* event_offer(RoomTicket ticket) const;
-  bool ResolveEvent(RoomTicket ticket, EventAction action, int target = -1);
-  bool CompleteEvent(RoomTicket ticket);  // 免费离开
-  bool ConfirmRest(RoomTicket ticket);
+  const EventOffer* event_offer(RoomTicket ticket, int seat = 0) const;
+  bool ResolveEvent(RoomTicket ticket, EventAction action, int target = -1, int seat = 0);
+  bool CompleteEvent(RoomTicket ticket, int seat = 0);  // 免费离开
+  bool ConfirmRest(RoomTicket ticket, int seat = 0);
+  // [C集成-07] C（刘建韬）：联机房间结束后，客户端把自己的席位状态同步给主机。
+  std::string SerializePlayerState(int seat) const;
+  bool ApplyPlayerState(const std::string& line);
   bool chapter_finished() const;
   // 仅在创建战斗场景失败时撤销锁定，允许重新选路。
   void CancelFailedBattleStart();

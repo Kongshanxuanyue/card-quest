@@ -17,48 +17,13 @@
 
 USING_NS_CC;
 
+// [C集成-07] C（刘建韬）：大厅改用原生 EditBox 输入（解决无法键入的问题）并重排布局。
+
 namespace {
 
 LobbyScene::SceneFactory g_main_menu;
 LobbyScene::SceneFactory g_map_host;
 LobbyScene::SceneFactory g_map_client;
-
-// 房间名只允许字母和数字，避免中文输入法依赖；其他键返回 '\0'。
-char RoomNameChar(EventKeyboard::KeyCode code) {
-  const int value = static_cast<int>(code);
-  const int zero = static_cast<int>(EventKeyboard::KeyCode::KEY_0);
-  const int nine = static_cast<int>(EventKeyboard::KeyCode::KEY_9);
-  if (value >= zero && value <= nine) return static_cast<char>('0' + (value - zero));
-  switch (code) {
-    case EventKeyboard::KeyCode::KEY_A: return 'a';
-    case EventKeyboard::KeyCode::KEY_B: return 'b';
-    case EventKeyboard::KeyCode::KEY_C: return 'c';
-    case EventKeyboard::KeyCode::KEY_D: return 'd';
-    case EventKeyboard::KeyCode::KEY_E: return 'e';
-    case EventKeyboard::KeyCode::KEY_F: return 'f';
-    case EventKeyboard::KeyCode::KEY_G: return 'g';
-    case EventKeyboard::KeyCode::KEY_H: return 'h';
-    case EventKeyboard::KeyCode::KEY_I: return 'i';
-    case EventKeyboard::KeyCode::KEY_J: return 'j';
-    case EventKeyboard::KeyCode::KEY_K: return 'k';
-    case EventKeyboard::KeyCode::KEY_L: return 'l';
-    case EventKeyboard::KeyCode::KEY_M: return 'm';
-    case EventKeyboard::KeyCode::KEY_N: return 'n';
-    case EventKeyboard::KeyCode::KEY_O: return 'o';
-    case EventKeyboard::KeyCode::KEY_P: return 'p';
-    case EventKeyboard::KeyCode::KEY_Q: return 'q';
-    case EventKeyboard::KeyCode::KEY_R: return 'r';
-    case EventKeyboard::KeyCode::KEY_S: return 's';
-    case EventKeyboard::KeyCode::KEY_T: return 't';
-    case EventKeyboard::KeyCode::KEY_U: return 'u';
-    case EventKeyboard::KeyCode::KEY_V: return 'v';
-    case EventKeyboard::KeyCode::KEY_W: return 'w';
-    case EventKeyboard::KeyCode::KEY_X: return 'x';
-    case EventKeyboard::KeyCode::KEY_Y: return 'y';
-    case EventKeyboard::KeyCode::KEY_Z: return 'z';
-    default: return '\0';
-  }
-}
 
 }  // namespace
 
@@ -89,16 +54,18 @@ bool LobbyScene::init() {
   // 协议文档自动生成：消息表有变化时重新写盘，避免文档过期。
   net::WriteProtocolMarkdown(FileUtils::getInstance()->getWritablePath() + "protocol.md");
 
-  uiutil::MakeLabel(this, "联机对战（局域网）", 32, Vec2(center.x, center.y + 250));
-  uiutil::MakeLabel(this, "主机创建房间自动广播；另一台电脑从房间列表选择，或手动输入 IP 后加入", 13,
-                    Vec2(center.x, center.y + 215), Color3B(150, 160, 180));
+  // [C集成-07] C（刘建韬）：重排大厅布局，标题/说明/状态分区，左侧房间列表、右侧输入表单。
+  uiutil::MakeLabel(this, "联机对战（局域网）", 22, Vec2(center.x, center.y + 166));
+  uiutil::MakeLabel(this, "主机创建房间自动广播；客户端从列表选择或手输 IP", 12,
+                    Vec2(center.x, center.y + 138), Color3B(150, 160, 180));
 
-  status_label_ = uiutil::MakeLabel(this, "请选择创建房间或加入房间", 19,
-                                    Vec2(center.x, center.y + 180), Color3B(220, 220, 160));
+  // 状态放到最下方，顶部只保留标题和说明。
+  status_label_ = uiutil::MakeLabel(this, "请选择创建房间或加入房间", 14,
+                                    Vec2(center.x, center.y - 148), Color3B(220, 220, 160));
 
-  // ---- 局域网房间列表（左侧，加入前可见）----
+  // ---- 左侧：局域网房间列表 ----
   room_list_title_ =
-      uiutil::MakeLabel(this, "局域网房间（搜索中…）", 16, Vec2(30, center.y + 148),
+      uiutil::MakeLabel(this, "局域网房间（搜索中…）", 14, Vec2(220, center.y + 94),
                         Color3B(150, 160, 180));
   room_list_title_->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
 
@@ -106,71 +73,108 @@ bool LobbyScene::init() {
   room_menu_->setPosition(Vec2::ZERO);
   addChild(room_menu_, 1);
   for (size_t i = 0; i < room_buttons_.size(); ++i) {
-    auto label = Label::createWithSystemFont("", "Microsoft YaHei", 16);
-    label->setDimensions(200, 24);
+    auto label = Label::createWithSystemFont("", "Microsoft YaHei", 13);
+    label->setDimensions(200, 22);
     label->setAlignment(TextHAlignment::LEFT, TextVAlignment::CENTER);
     label->setOverflow(Label::Overflow::SHRINK);  // 长房间名自动缩小，避免溢出
     label->setTextColor(Color4B(120, 210, 240, 255));
     auto item = MenuItemLabel::create(label, [this, i](Ref*) { SelectRoom(static_cast<int>(i)); });
-    item->setPosition(Vec2(130, center.y + 118 - static_cast<float>(i) * 34.0f));
+    item->setPosition(Vec2(320, center.y + 66 - static_cast<float>(i) * 24.0f));
     item->setVisible(false);
     room_menu_->addChild(item);
     room_buttons_[i] = item;
   }
+  room_hint_label_ = uiutil::MakeLabel(this, "未发现房间时，可在右侧输入 IP", 12,
+                                       Vec2(220, center.y - 30), Color3B(110, 130, 150));
+  room_hint_label_->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
 
-  // ---- 客户端手动输入 IP ----
-  ip_label_ = uiutil::MakeLabel(this, "", 17, Vec2(center.x, center.y + 105),
+  // ---- 右侧表单：房间名 / 主机 IP（原生输入框，中文输入法也能用）----
+  // [C集成-07] C（刘建韬）：EditBox 走系统输入，替代原来自行解析按键的输入方案。
+  auto make_edit = [this](const cocos2d::Size& size, const std::string& placeholder,
+                          const std::string& text, int max_length) {
+    auto background = ui::Scale9Sprite::create(cocos2d::Rect(26, 26, 12, 12), "ui/round.png");
+    background->setColor(cocos2d::Color3B(38, 52, 70));
+    background->setOpacity(235);
+    background->setContentSize(size);
+    auto* box = ui::EditBox::create(size, background);
+    // EditBox 可能重置背景属性，创建后再染一次色，避免出现刺眼的白色胶囊。
+    background->setColor(cocos2d::Color3B(38, 52, 70));
+    background->setOpacity(235);
+    box->setFont("Microsoft YaHei", 14);
+    box->setFontColor(cocos2d::Color3B(190, 220, 245));
+    box->setPlaceholderFont("Microsoft YaHei", 13);
+    box->setPlaceholderFontColor(cocos2d::Color3B(120, 145, 170));
+    box->setPlaceHolder(placeholder.c_str());
+    box->setText(text.c_str());
+    box->setMaxLength(max_length);
+    box->setInputMode(ui::EditBox::InputMode::SINGLE_LINE);
+    box->setTextHorizontalAlignment(cocos2d::TextHAlignment::LEFT);
+    box->setDelegate(this);
+    return box;
+  };
+
+  name_caption_ = uiutil::MakeLabel(this, "房间名", 12, Vec2(530, center.y + 94),
+                                    Color3B(150, 170, 190));
+  name_caption_->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
+  name_edit_ = make_edit(cocos2d::Size(200, 32), "输入房间名", room_name_, 16);
+  name_edit_->setPosition(Vec2(630, center.y + 66));
+  addChild(name_edit_, 10);
+
+  ip_caption_ = uiutil::MakeLabel(this, "主机 IP", 12, Vec2(530, center.y + 32),
+                                  Color3B(150, 170, 190));
+  ip_caption_->setAnchorPoint(Vec2::ANCHOR_MIDDLE_LEFT);
+  ip_edit_ = make_edit(cocos2d::Size(200, 32), "输入主机 IP", ip_, 15);
+  ip_edit_->setPosition(Vec2(630, center.y + 4));
+  addChild(ip_edit_, 10);
+
+  // 加入后显示已连接的主机 IP。
+  ip_label_ = uiutil::MakeLabel(this, "", 13, Vec2(center.x, center.y + 66),
                                 Color3B(170, 210, 240));
-  RefreshIpLabel();
-
-  // ---- 房间名（创建前可见，按 R 可改）----
-  room_name_label_ = uiutil::MakeLabel(this, "", 18, Vec2(center.x, center.y + 148),
-                                       Color3B(150, 210, 240));
-  RefreshRoomNameLabel();
+  ip_label_->setVisible(false);
 
   // ---- 主机信息（创建房间后可见）----
-  room_info_label_ = uiutil::MakeLabel(this, "", 18, Vec2(center.x, center.y + 148),
+  room_info_label_ = uiutil::MakeLabel(this, "", 15, Vec2(center.x, center.y + 94),
                                        Color3B(220, 220, 160));
   room_info_label_->setVisible(false);
-  host_ip_label_ = uiutil::MakeLabel(this, "", 17, Vec2(center.x, center.y + 105),
+  host_ip_label_ = uiutil::MakeLabel(this, "", 13, Vec2(center.x, center.y + 66),
                                      Color3B(170, 210, 240));
   host_ip_label_->setVisible(false);
-  copy_ip_button_ = uiutil::MakeButton(this, "复制 IP", Vec2(center.x, center.y + 60),
-                                       [this]() { CopyHostIp(); }, 18);
+  copy_ip_button_ = uiutil::MakeButton(this, "复制 IP", Vec2(center.x, center.y + 20),
+                                       [this]() { CopyHostIp(); }, 14);
   copy_ip_button_->setVisible(false);
 
-  create_button_ = uiutil::MakeButton(this, "创建房间", Vec2(center.x - 110, center.y + 50),
-                                      [this]() { OnCreateRoom(); }, 23);
-  join_button_ = uiutil::MakeButton(this, "加入", Vec2(center.x + 110, center.y + 50),
-                                    [this]() { JoinRoom(ip_); }, 20);
+  create_button_ = uiutil::MakeButton(this, "创建房间", Vec2(405, center.y - 80),
+                                      [this]() { OnCreateRoom(); }, 17);
+  join_button_ = uiutil::MakeButton(this, "加入", Vec2(555, center.y - 80),
+                                    [this]() { JoinRoom(ip_); }, 15);
 
   const auto& characters = core::Characters();
   for (size_t i = 0; i < characters.size() && i < char_buttons_.size(); ++i) {
     const core::CharacterDef& character = characters[i];
     char_buttons_[i] = uiutil::MakeButton(
-        this, "选 " + character.name, Vec2(center.x + (static_cast<float>(i) - 0.5f) * 150.0f,
+        this, "选 " + character.name, Vec2(400.0f + static_cast<float>(i) * 160.0f,
                                           center.y - 40),
-        [this, character]() { ChooseCharacter(character.id); }, 17);
+        [this, character]() { ChooseCharacter(character.id); }, 15);
     char_buttons_[i]->setVisible(false);
   }
 
-  ready_button_ = uiutil::MakeButton(this, "准备", Vec2(center.x, center.y - 90),
-                                     [this]() { OnReady(); }, 23);
+  ready_button_ = uiutil::MakeButton(this, "准备", Vec2(center.x, center.y - 100),
+                                     [this]() { OnReady(); }, 17);
   ready_button_->setVisible(false);
 
-  start_button_ = uiutil::MakeButton(this, "开始章节", Vec2(center.x, center.y - 90),
-                                     [this]() { OnStartBattle(); }, 23);
+  start_button_ = uiutil::MakeButton(this, "开始章节", Vec2(center.x, center.y - 100),
+                                     [this]() { OnStartBattle(); }, 17);
   start_button_->setVisible(false);
 
   // 客户端与主机失联较久后出现，一键回到大厅重新选房间。
-  return_lobby_button_ = uiutil::MakeButton(this, "返回大厅", Vec2(center.x + 250, center.y - 90),
-                                            [this]() { LeaveRoom(); }, 18);
+  return_lobby_button_ = uiutil::MakeButton(this, "返回大厅", Vec2(center.x + 170, center.y - 100),
+                                            [this]() { LeaveRoom(); }, 15);
   return_lobby_button_->setVisible(false);
 
-  uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 170), [this]() {
+  uiutil::MakeButton(this, "返回主菜单", Vec2(center.x, center.y - 190), [this]() {
     net::NetSession::Get().Close();
     Navigate(g_main_menu, "主菜单尚未接入");
-  }, 19);
+  }, 15);
 
   EventListenerKeyboard* listener = EventListenerKeyboard::create();
   listener->onKeyPressed = [this](EventKeyboard::KeyCode code, Event*) { OnKeyPressed(code); };
@@ -189,12 +193,17 @@ bool LobbyScene::init() {
 
 void LobbyScene::RefreshIpLabel() {
   if (ip_label_ == nullptr) return;
-  ip_label_->setString("主机 IP：" + ip_ + "（点击左侧房间或直接输入）");
+  ip_label_->setString("主机 IP：" + ip_);
 }
 
 void LobbyScene::SetEntryVisible(bool visible) {
   create_button_->setVisible(visible);
   join_button_->setVisible(visible);
+  if (rename_button_ != nullptr) rename_button_->setVisible(visible);
+  if (ip_edit_ != nullptr) ip_edit_->setVisible(visible);
+  if (name_edit_ != nullptr) name_edit_->setVisible(visible);
+  if (name_caption_ != nullptr) name_caption_->setVisible(visible);
+  if (ip_caption_ != nullptr) ip_caption_->setVisible(visible);
 }
 
 void LobbyScene::SetCharacterSelectVisible(bool visible) {
@@ -203,6 +212,7 @@ void LobbyScene::SetCharacterSelectVisible(bool visible) {
 
 void LobbyScene::SetRoomListVisible(bool visible) {
   if (room_list_title_ != nullptr) room_list_title_->setVisible(visible);
+  if (room_hint_label_ != nullptr) room_hint_label_->setVisible(visible);
   if (room_menu_ != nullptr) room_menu_->setVisible(visible);
   if (!visible) {
     for (auto* button : room_buttons_) {
@@ -294,17 +304,14 @@ void LobbyScene::RefreshRoomNameLabel() {
   if (input_mode_ == InputMode::kRoomName) {
     room_name_label_->setString("输入房间名：" + room_name_ + "▌");
   } else {
-    room_name_label_->setString("房间名：" + room_name_ + "（按 R 改名）");
+    room_name_label_->setString("房间名：" + room_name_);
   }
 }
 
 void LobbyScene::BeginRenameRoom() {
   if (hosting_ || joined_) return;
-  input_mode_ = InputMode::kRoomName;
-  room_name_backup_ = room_name_;
-  room_name_.clear();
-  RefreshRoomNameLabel();
-  status_label_->setString("输入房间名（字母/数字），回车确认，Esc 取消");
+  // [C集成-07] C（刘建韬）：按 R 直接聚焦原生房间名输入框。
+  if (name_edit_ != nullptr) name_edit_->openKeyboard();
 }
 
 void LobbyScene::ConfirmRoomName() {
@@ -348,11 +355,13 @@ void LobbyScene::LeaveRoom() {
   start_button_->setVisible(false);
   return_lobby_button_->setVisible(false);
 
-  ip_label_->setVisible(true);
+  ip_label_->setVisible(false);
   room_info_label_->setVisible(false);
   host_ip_label_->setVisible(false);
   copy_ip_button_->setVisible(false);
-  room_name_label_->setVisible(true);
+  if (room_name_label_ != nullptr) room_name_label_->setVisible(true);
+  if (ip_edit_ != nullptr) ip_edit_->setText(ip_.c_str());
+  if (name_edit_ != nullptr) name_edit_->setText(room_name_.c_str());
 
   RefreshRoomNameLabel();
   RefreshIpLabel();
@@ -361,39 +370,39 @@ void LobbyScene::LeaveRoom() {
 }
 
 void LobbyScene::OnKeyPressed(EventKeyboard::KeyCode code) {
-  if (hosting_ || joined_) return;
+  if (hosting_ || joined_ || editing_text_) return;
+  // [C集成-07] C（刘建韬）：房间名和 IP 都走原生输入框，这里只保留 R 作为改名的快捷入口。
+  if (code == EventKeyboard::KeyCode::KEY_R) BeginRenameRoom();
+}
 
-  // 房间名编辑模式优先，避免按键同时改到 IP。
-  if (input_mode_ == InputMode::kRoomName) {
-    if (code == EventKeyboard::KeyCode::KEY_ENTER) {
-      ConfirmRoomName();
-    } else if (code == EventKeyboard::KeyCode::KEY_ESCAPE) {
-      CancelRenameRoom();
-    } else if (code == EventKeyboard::KeyCode::KEY_BACKSPACE) {
-      BackspaceRoomName();
-    } else {
-      const char ch = RoomNameChar(code);
-      if (ch != '\0') AppendRoomChar(ch);
+// [C集成-07] C（刘建韬）：原生输入框回调，实时同步到 ip_ / room_name_。
+void LobbyScene::editBoxTextChanged(ui::EditBox* edit_box, const std::string& text) {
+  if (edit_box == ip_edit_) {
+    ip_ = text;
+  } else if (edit_box == name_edit_) {
+    room_name_ = text;
+  }
+}
+
+void LobbyScene::editBoxReturn(ui::EditBox* edit_box) {
+  if (edit_box == ip_edit_) {
+    if (ip_.empty()) {
+      ip_ = "127.0.0.1";
+      ip_edit_->setText(ip_.c_str());
     }
-    return;
+  } else if (edit_box == name_edit_) {
+    if (room_name_.empty()) {
+      room_name_ = "房主的房间";
+      name_edit_->setText(room_name_.c_str());
+    }
   }
+}
 
-  // 未编辑时按 R 进入改名。
-  if (code == EventKeyboard::KeyCode::KEY_R) {
-    BeginRenameRoom();
-    return;
-  }
+void LobbyScene::editBoxEditingDidBegin(ui::EditBox*) { editing_text_ = true; }
 
-  const int value = static_cast<int>(code);
-  const int zero = static_cast<int>(EventKeyboard::KeyCode::KEY_0);
-  const int nine = static_cast<int>(EventKeyboard::KeyCode::KEY_9);
-  if (value >= zero && value <= nine) {
-    AppendIpChar(static_cast<char>('0' + (value - zero)));
-  } else if (code == EventKeyboard::KeyCode::KEY_PERIOD) {
-    AppendIpChar('.');
-  } else if (code == EventKeyboard::KeyCode::KEY_BACKSPACE) {
-    BackspaceIp();
-  }
+void LobbyScene::editBoxEditingDidEndWithAction(
+    ui::EditBox*, ui::EditBoxDelegate::EditBoxEndAction) {
+  editing_text_ = false;
 }
 
 void LobbyScene::AppendIpChar(char ch) {
@@ -420,12 +429,10 @@ void LobbyScene::ChooseCharacter(core::CharacterId id) {
 }
 
 void LobbyScene::OnCreateRoom() {
-  // 创建前结束改名，空名时恢复原名。
-  if (input_mode_ == InputMode::kRoomName) {
-    input_mode_ = InputMode::kIp;
-    if (room_name_.empty()) room_name_ = room_name_backup_;
-    RefreshRoomNameLabel();
-  }
+  // [C集成-07] C（刘建韬）：从原生输入框读取房间名；空名时使用默认名。
+  if (name_edit_ != nullptr) room_name_ = name_edit_->getText();
+  if (room_name_.empty()) room_name_ = "房主的房间";
+  if (name_edit_ != nullptr) name_edit_->setText(room_name_.c_str());
 
   net::NetSession& session = net::NetSession::Get();
   if (!session.StartHost(net::kPort)) {
@@ -441,7 +448,7 @@ void LobbyScene::OnCreateRoom() {
   SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
   start_button_->setVisible(true);
-  room_name_label_->setVisible(false);
+  if (room_name_label_ != nullptr) room_name_label_->setVisible(false);
 
   // 客户端输入提示切换为主机信息展示。
   ip_label_->setVisible(false);
@@ -459,38 +466,40 @@ void LobbyScene::OnCreateRoom() {
 }
 
 void LobbyScene::JoinRoom(const std::string& ip) {
-  if (hosting_ || joined_ || ip.empty()) return;
+  if (hosting_ || joined_) return;
 
-  // 加入前结束改名，避免按键状态残留。
-  if (input_mode_ == InputMode::kRoomName) {
-    input_mode_ = InputMode::kIp;
-    if (room_name_.empty()) room_name_ = room_name_backup_;
-    RefreshRoomNameLabel();
-  }
+  // [C集成-07] C（刘建韬）：以原生输入框里的地址为准；房间列表选择会同步写回 ip_。
+  std::string target = ip_edit_ != nullptr ? ip_edit_->getText() : ip;
+  if (target.empty()) target = ip;
+  if (target.empty()) return;
 
-  if (!net::NetSession::Get().Join(ip, net::kPort)) {
+  if (!net::NetSession::Get().Join(target, net::kPort)) {
     status_label_->setString("连接失败，请检查 IP 或稍后重试");
     return;
   }
+  ip_ = target;
   joined_ = true;
   SetEntryVisible(false);
   SetRoomListVisible(false);
   SetCharacterSelectVisible(true);
   ready_button_->setVisible(true);
-  room_name_label_->setVisible(false);
+  if (room_name_label_ != nullptr) room_name_label_->setVisible(false);
+
+  ip_label_->setVisible(true);
+  RefreshIpLabel();
 
   // 加入后同样显示房间名与人数，方便确认进的是哪个房间。
   std::string name;
   for (const net::RoomInfo& room : room_infos_) {
-    if (room.ip == ip) {
+    if (room.ip == target) {
       name = room.name;
       break;
     }
   }
-  room_info_label_->setString("房间：" + (name.empty() ? ip : name) + "  2/2");
+  room_info_label_->setString("房间：" + (name.empty() ? target : name) + "  2/2");
   room_info_label_->setVisible(true);
 
-  status_label_->setString("已连接 " + ip + "，请选择角色后点击准备");
+  status_label_->setString("已连接 " + target + "，请选择角色后点击准备");
 }
 
 void LobbyScene::OnReady() {

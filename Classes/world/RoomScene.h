@@ -10,10 +10,12 @@ namespace core {
 
 class RoomScene : public cocos2d::Scene {
  public:
-  void Setup(Run& run, bool trial, const std::function<void()>& back) {
+  // [C集成-07] C（刘建韬）：新增 seat 参数，房间内按席位读取玩家数据。
+  void Setup(Run& run, bool trial, int seat, const std::function<void()>& back) {
     run_ = &run;
     ticket_ = run.room_ticket();
     trial_ = trial;
+    seat_ = seat;
     back_ = back;
     auto director = cocos2d::Director::getInstance();
     const auto size = director->getVisibleSize();
@@ -39,6 +41,8 @@ class RoomScene : public cocos2d::Scene {
   Run* run_ = nullptr;
   Run::RoomTicket ticket_ = 0;
   bool trial_ = false;
+  // [C集成-07] C（刘建韬）：房间当前席位，商店/事件/休息都按它取玩家。
+  int seat_ = 0;
   cocos2d::Node* page_ = nullptr;
   std::function<void()> back_;
 

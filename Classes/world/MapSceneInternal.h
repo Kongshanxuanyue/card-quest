@@ -12,11 +12,19 @@ class MapSceneBase : public cocos2d::Scene {
  public:
   CREATE_FUNC(MapSceneBase);
   void Setup(const std::function<void()>& enter_battle, bool client);
+  // [C集成-07] C（刘建韬）：房间是 pushScene，返回地图时必须重新注册输入和 update。
+  void onEnter() override;
 
  protected:
   virtual void Select(int index);
   void Render();
   void EnterBattle();
+  // [C集成-07] C（刘建韬）：房间（商店/事件/休息）关闭后回调，联机主机在这里广播新地图。
+  virtual void OnRoomClosed() {}
+  // [C集成-07] C（刘建韬）：联机房间主机席位 0、客户端席位 1。返回是否成功打开。
+  bool OpenRoom(int index, int seat);
+  // [C集成-07] C（刘建韬）：主机进入战斗节点；客户端等待主机的 BATTLE 消息。
+  void EnterBattleNode(int index);
 
  private:
   void BindInput();

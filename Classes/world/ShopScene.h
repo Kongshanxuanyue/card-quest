@@ -16,7 +16,8 @@ class ShopScene final : public RoomScene {
   void Header(const std::string& title) {
     page_->removeAllChildren();
     uiutil::MakeTitle(page_, title, 34, {125, 586}, palette::kText);
-    const auto& p = run_->players().front();
+    // [C集成-07] C（刘建韬）：商店界面与结算都取当前席位的玩家。
+    const auto& p = run_->players()[seat_];
     uiutil::MakeLabel(page_, trial_ ? "试用钱包 · 不影响本局" : "第 " +
         std::to_string(run_->floor() + 1) + " 层", 19, {455, 586}, palette::kMuted);
     uiutil::MakeLabel(page_, "铜钱 " + std::to_string(p.coins) + "    牌组 " +
@@ -24,10 +25,10 @@ class ShopScene final : public RoomScene {
   }
 
   void Shelf(const std::string& notice = "") {
-    const auto* stock = run_->shop(ticket_);
+    const auto* stock = run_->shop(ticket_, seat_);
     if (!stock) return;
     Header("雾 市");
-    const auto& p = run_->players().front();
+    const auto& p = run_->players()[seat_];
     const int n = static_cast<int>(stock->items.size());
     if (!n) uiutil::MakeLabel(page_, "今日暂无可售商品", 23, {480, 360}, palette::kMuted);
     for (int i = 0; i < n; ++i) {
@@ -64,9 +65,9 @@ class ShopScene final : public RoomScene {
   }
 
   void Cards(int start) {
-    if (!run_->shop(ticket_)) return;
+    if (!run_->shop(ticket_, seat_)) return;
     Header("选择删牌");
-    const auto& deck = run_->players().front().deck;
+    const auto& deck = run_->players()[seat_].deck;
     const int count = static_cast<int>(deck.size());
     uiutil::MakeLabel(page_, "至少保留 5 张牌和 1 张可造成伤害的牌", 20, {480, 512}, palette::kMuted);
     for (int i = start; i < count && i < start + 10; ++i) {
@@ -82,9 +83,9 @@ class ShopScene final : public RoomScene {
   }
 
   void Confirm(int index, bool remove) {
-    const auto* stock = run_->shop(ticket_);
+    const auto* stock = run_->shop(ticket_, seat_);
     if (!stock) return;
-    const auto& p = run_->players().front();
+    const auto& p = run_->players()[seat_];
     const int price = remove ? stock->removal_price : stock->items[index].price;
     const int card = remove ? p.deck[index] : stock->items[index].card;
     const auto name = card ? GetCard(card).name : GetRelic(stock->items[index].relic).name;
@@ -98,8 +99,10 @@ class ShopScene final : public RoomScene {
         std::to_string(p.coins) + " → " + std::to_string(p.coins - price), 24,
         {480, 311}, palette::kOrange);
     Button("取消", 357, 222, 192, true, [this] { Shelf(); });
-    Button(remove ? "确认移除" : "确认购买", 603, 222, 192, true, [this, index, remove] {
-      const bool done = remove ? run_->RemoveShopCard(ticket_, index) : run_->BuyShopItem(ticket_, index);
+    Button(remove ? "确认移除" : "确认购买", 603, 222, 192, true,
+           [this, index, remove] {
+      const bool done = remove ? run_->RemoveShopCard(ticket_, index, seat_)
+                               : run_->BuyShopItem(ticket_, index, seat_);
       Shelf(done ? (remove ? "已移除卡牌" : "已购买") : "交易未完成");
     });
   }

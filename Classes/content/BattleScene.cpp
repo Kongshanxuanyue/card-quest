@@ -104,6 +104,9 @@ class BattleScene : public Scene {
   bool show_relics_ = false;
   bool refreshing_ = false;
   string error_;
+  // [C集成-07] C（刘建韬）：战败/首领层的本地结算兜底计时。
+  float over_wait_ = 0;
+  bool finished_ = false;
 
   // 等当前按钮的点击回调结束后再移除旧控件。
   void Refresh() {
@@ -158,6 +161,7 @@ class BattleScene : public Scene {
   }
 
   void update(float delta) override {
+    if (finished_) return;
     if (network_.mode() == net::BattleNet::Mode::kHost) {
       network_.Poll();
       return;
@@ -193,10 +197,29 @@ class BattleScene : public Scene {
         Refresh();
       }
     }
-    while (net::NetSession::Get().TakeIf("REWARD|", &line) ||
-           net::NetSession::Get().TakeIf("RESULT|", &line)) {
+    // [C集成-07] C（刘建韬）：REWARD/RESULT 分开消费，先奖励后结算互不吞消息。
+    while (net::NetSession::Get().TakeIf("REWARD|", &line)) {
+      if (finished_) return;
+      finished_ = true;
       next_(line);
       return;
+    }
+    while (net::NetSession::Get().TakeIf("RESULT|", &line)) {
+      if (finished_) return;
+      finished_ = true;
+      next_(line);
+      return;
+    }
+    // [C集成-07] C（刘建韬）：战败或首领层没有奖励阶段，不能再等主机的 RESULT。
+    // 超时后按本地胜负与种子结算，避免客户端永久停在“等待主机继续”。
+    if (battle_.over() && (!battle_.win() || Run::Get().boss_floor())) {
+      over_wait_ += delta;
+      if (over_wait_ >= 3.f) {
+        finished_ = true;
+        const string result = "RESULT|" + string(battle_.win() ? "1" : "0") + "|" +
+                              to_string(Run::Get().last_seed());
+        next_(result);
+      }
     }
   }
 

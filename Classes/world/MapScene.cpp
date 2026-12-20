@@ -5,9 +5,11 @@
 #include "2d/CCClippingRectangleNode.h"
 #include "MapSceneInternal.h"
 #include "RunInternal.h"
+
 #include "MapSymbols.h"
 #include "ShopScene.h"
 #include "EventScene.h"
+#include "network/NetSession.h"
 #include "framework/GamePalette.h"
 #include "framework/RewardScene.h"
 #include "framework/SceneUtil.h"
@@ -121,12 +123,19 @@ void MapSceneBase::Setup(const std::function<void()>& enter_battle, bool client)
   uiutil::DecorateMap(root);
   content_ = Node::create();
   root->addChild(content_);
-  BindInput();
   if (client_) {
     Text(content_, "等待主机同步地图", 23, {480, 301}, kLight);
   } else {
     Render();
   }
+}
+
+// [C集成-07] C（刘建韬）：pushScene 返回后重新绑定输入并恢复 update。
+void MapSceneBase::onEnter() {
+  cocos2d::Scene::onEnter();
+  // pushScene 进房间时 onExit 会移除监听并停掉 update，返回后要恢复。
+  BindInput();
+  scheduleUpdate();
 }
 
 void MapSceneBase::EnterBattle() {
@@ -147,23 +156,44 @@ void MapSceneBase::Activate(int index) {
   if (leaving_ || index < 0 || !Run::Get().CanEnterNode(index)) return;
   auto& run = Run::Get();
   const auto type = run.map()[run.floor()][index].type;
-  if (!client_ && run.players().size() == 1 &&
-      (type == room::kShop || type == room::kEvent || type == room::kRest)) {
-    RoomScene* page = nullptr;
-    if (type == room::kShop) page = ShopScene::create();
-    else page = EventScene::create();
-    if (!page) return;
-    run.ChooseNode(index);
-    if (!run.room_ticket()) return;
-    leaving_ = true;
-    page->Setup(run, false, [this] {
-      leaving_ = false;
-      Render();
-    });
-    Director::getInstance()->pushScene(page);
+  // [C集成-07] C（刘建韬）：单人仍可直接进房间；联机统一走推荐/随机选层，由 Select 处理。
+  const bool solo_room = !client_ && run.players().size() == 1 &&
+      (type == room::kShop || type == room::kEvent || type == room::kRest);
+  if (solo_room) {
+    OpenRoom(index, 0);
     return;
   }
   Select(index);
+}
+
+// [C集成-07] C（刘建韬）：按席位进入商店/事件/休息房间，双方各自结算。
+bool MapSceneBase::OpenRoom(int index, int seat) {
+  if (leaving_ || index < 0) return false;
+  auto& run = Run::Get();
+  if (!run.CanEnterNode(index)) return false;
+  const auto type = run.map()[run.floor()][index].type;
+  RoomScene* page = nullptr;
+  if (type == room::kShop) page = ShopScene::create();
+  else if (type == room::kEvent || type == room::kRest) page = EventScene::create();
+  if (!page) return false;
+  run.ChooseNode(index, seat);
+  if (!run.room_ticket()) return false;
+  leaving_ = true;
+  page->Setup(run, false, seat, [this] {
+    leaving_ = false;
+    OnRoomClosed();
+    Render();
+  });
+  Director::getInstance()->pushScene(page);
+  return true;
+}
+
+// [C集成-07] C（刘建韬）：主机在随机选层后负责开启战斗。
+void MapSceneBase::EnterBattleNode(int index) {
+  auto& run = Run::Get();
+  if (!run.CanEnterNode(index)) return;
+  run.ChooseNode(index);
+  if (run.chosen_node() == index && !run.CurrentEnemy().enemy_id.empty()) EnterBattle();
 }
 
 void MapSceneBase::ScrollTo(float offset) {

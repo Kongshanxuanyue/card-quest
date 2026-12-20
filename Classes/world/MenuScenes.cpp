@@ -5,6 +5,7 @@
 
 #include "MapScene.h"
 #include "MapSceneInternal.h"
+
 #include "RunInternal.h"
 #include "content/BattleFlow.h"
 #include "content/BattleScene.h"
@@ -47,13 +48,22 @@ struct Choices {
 
 void FinishHostBattle(bool won) {
   auto& run = Run::Get();
-  net::RewardNet rewards;
-  rewards.SetMode(net::RewardNet::Mode::kHost);
+  const unsigned seed = run.last_seed();
   if (!won || run.boss_floor()) {
-    rewards.BroadcastResult(won, run.last_seed());
-    Replace(Result(won));
+    // [C集成-07] C（刘建韬）：战败或首领层由主机广播结算；结算页每秒重发一次，
+    // 避免单次消息丢失或客户端重连导致它一直停在“等待主机继续”。
+    auto resend = std::make_shared<net::RewardNet>();
+    resend->SetMode(net::RewardNet::Mode::kHost);
+    resend->BroadcastResult(won, seed);
+    auto scene = Result(won);
+    scene->schedule([resend, won, seed](float) { resend->BroadcastResult(won, seed); },
+                    1.0f, "host_result_resend");
+    Replace(scene);
     return;
   }
+
+  net::RewardNet rewards;
+  rewards.SetMode(net::RewardNet::Mode::kHost);
 
   // A 的战斗场景已写回血量并生成奖励，只有主机收齐两份选择后才能推进。
   const auto offers = run.EnsureReward();
@@ -96,9 +106,10 @@ void WaitForBattle();
 
 void ClientPage(const std::string& line) {
   auto& run = Run::Get();
-  const auto seed = std::to_string(run.last_seed());
-  if (line == "RESULT|1|" + seed || line == "RESULT|0|" + seed) {
-    Replace(Result(line == "RESULT|1|" + seed));
+  if (line.rfind("RESULT|", 0) == 0) {
+    // [C集成-07] C（刘建韬）：结算以主机消息为准，不再因种子不一致丢弃。
+    const bool win = line.size() > 7 && line[7] == '1';
+    Replace(Result(win));
     return;
   }
   if (run.players().size() != 2 || !run.ApplyReward(line)) return;

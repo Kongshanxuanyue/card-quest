@@ -14,7 +14,8 @@ class EventScene final : public RoomScene {
 
  private:
   using A = EventAction;
-  const RunPlayer& Player() const { return run_->players().front(); }
+  // [C集成-07] C（刘建韬）：事件读写统一取当前席位的玩家。
+  const RunPlayer& Player() const { return run_->players()[seat_]; }
 
   void Header(const std::string& title) {
     page_->removeAllChildren();
@@ -39,12 +40,12 @@ class EventScene final : public RoomScene {
         std::to_string(p.hp) + " → " + std::to_string(p.hp + gain) : "生命已满",
         23, {480, 279}, palette::kCyan);
     Button(gain ? "休息并继续" : "直接离开", 480, 190, 252, true, [this] {
-      if (run_->ConfirmRest(ticket_)) ReturnToMap();
+      if (run_->ConfirmRest(ticket_, seat_)) ReturnToMap();
     });
   }
 
   void Option(A action, float x, const std::string& name, const std::string& terms) {
-    const auto why = run_->event_offer(ticket_)->Blocked(Player(), action);
+    const auto why = run_->event_offer(ticket_, seat_)->Blocked(Player(), action);
     uiutil::Surface(page_, {395, 211}, {x, 290}, palette::kPanel, 18, true);
     uiutil::MakeLabel(page_, terms, 21, {x, 343}, palette::kText);
     uiutil::MakeLabel(page_, why.empty() ? (action == A::kBuy || action == A::kRemove ||
@@ -60,7 +61,7 @@ class EventScene final : public RoomScene {
   void ShowRoom() override {
     if (run_->room_ticket() != ticket_) return;
     if (run_->current_node_type() == room::kRest) return Rest();
-    const auto* offer = run_->event_offer(ticket_);
+    const auto* offer = run_->event_offer(ticket_, seat_);
     if (!offer) return;
     std::string line;
     switch (offer->kind) {
@@ -86,12 +87,12 @@ class EventScene final : public RoomScene {
     map_symbols::Draw(page_, {480, 507}, room::kEvent, 1.55f);
     uiutil::MakeLabel(page_, line, 22, {480, 442}, palette::kText);
     Button("免费离开", 480, 100, 218, true, [this] {
-      if (run_->CompleteEvent(ticket_)) ReturnToMap();
+      if (run_->CompleteEvent(ticket_, seat_)) ReturnToMap();
     });
   }
 
   void Cards(A action, int start) {
-    const auto* offer = run_->event_offer(ticket_);
+    const auto* offer = run_->event_offer(ticket_, seat_);
     if (!offer) return;
     Header(action == A::kBuy ? "选择职业牌" : action == A::kCopy ? "选择复制目标" : "选择移除目标");
     const auto& ids = action == A::kBuy ? offer->cards : Player().deck;
@@ -124,11 +125,12 @@ class EventScene final : public RoomScene {
   }
 
   void Confirm(A action, int target) {
-    const auto* offer = run_->event_offer(ticket_);
+    const auto* offer = run_->event_offer(ticket_, seat_);
     if (!offer) return;
     const auto& before = Player();
     auto after = before;
-    if (!offer->Apply(after, action, target)) return ShowRoom();
+    const bool applied = offer->Apply(after, action, target);
+    if (!applied) return ShowRoom();
     Header("确认选择");
     std::string title = "确认后进入下一层";
     if (target >= 0) {
@@ -147,7 +149,7 @@ class EventScene final : public RoomScene {
         22, {480, 337}, palette::kCyan);
     Button("取消", 357, 225, 190, true, [this] { ShowRoom(); });
     Button("确认并继续", 603, 225, 190, true, [this, action, target] {
-      if (run_->ResolveEvent(ticket_, action, target)) ReturnToMap();
+      if (run_->ResolveEvent(ticket_, action, target, seat_)) ReturnToMap();
     });
   }
 };

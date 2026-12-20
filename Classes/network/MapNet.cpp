@@ -1,5 +1,7 @@
 #include "MapNet.h"
 
+// [C集成-07] C（刘建韬）：VOTE 支持主机与客户端双向推荐。
+
 #include <cstdlib>
 
 #include "NetCommon.h"
@@ -8,7 +10,8 @@
 namespace net {
 
 bool MapNet::SendVote(int node_index) {
-  if (mode_ != Mode::kClient) return false;
+  // [C集成-07] C（刘建韬）：联机时主机和客户端都可以推荐路线。
+  if (mode_ == Mode::kSingle) return false;
   NetSession::Get().Send("VOTE " + std::to_string(node_index));
   return true;
 }
@@ -33,13 +36,19 @@ void MapNet::Poll() {
         break;
       }
     } else {
-      if (line.rfind("MAP|", 0) == 0) {
+      if (line.rfind("VOTE ", 0) == 0) {
+        // [C集成-07] C（刘建韬）：主机也会把推荐发给客户端。
+        NetSession::Get().TakeIf("VOTE ", &line);
+        if (on_vote_) on_vote_(std::atoi(line.c_str() + 5));
+      } else if (line.rfind("MAP|", 0) == 0) {
         NetSession::Get().TakeIf("MAP|", &line);
         if (on_map_) on_map_(line);
       } else if (line.rfind("BATTLE|", 0) == 0) {
         NetSession::Get().TakeIf("BATTLE|", &line);
         if (on_battle_) on_battle_();
       } else if (line.rfind("RESULT|", 0) == 0) {
+        // [C集成-07] C（刘建韬）：没有结算处理器时不能消费，留给结算流程。
+        if (!on_result_) break;
         NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');
         if (parts.size() >= 3 && on_result_) {
