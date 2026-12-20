@@ -24,6 +24,14 @@ class NetworkMapScene final : public MapSceneBase {
         Render();
       });
       network_.BroadcastMap(Run::Get().SerializeMap());
+    } else {
+      // [C集成-06] C（刘建韬）：BATTLE/MAP 由 C 的 MapNet 分发，地图不再直接读 NetSession。
+      network_.SetMapHandler([this](const std::string& line) {
+        if (Run::Get().ApplyMap(line)) ShowMap();
+      });
+      network_.SetBattleHandler([this]() {
+        if (ready_) EnterBattle();
+      });
     }
     scheduleUpdate();
   }
@@ -40,21 +48,9 @@ class NetworkMapScene final : public MapSceneBase {
   }
 
   void update(float) override {
-    if (network_.mode() == net::MapNet::Mode::kHost) {
-      network_.Poll();
-      return;
-    }
-
-    // MapNet::Poll 会读空队列。客户端在 BATTLE 处交接，给战斗场景留下首条 STATE。
-    std::string line;
-    while (net::NetSession::Get().Poll(&line)) {
-      if (line.rfind("MAP|", 0) == 0 && Run::Get().ApplyMap(line)) {
-        ShowMap();
-      } else if (ready_ && line == "BATTLE|0") {
-        EnterBattle();
-        return;
-      }
-    }
+    // [C集成-06] C（刘建韬）：主机和客户端都只通过 MapNet 消费地图阶段消息，
+    // 后续阶段的 STATE/REWARD 留在队列里交给下一个场景。
+    network_.Poll();
   }
 
  private:

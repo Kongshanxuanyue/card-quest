@@ -90,10 +90,13 @@ list(APPEND GAME_SOURCE
      Classes/world/MenuScenes.cpp
      # [C集成-05] C（刘建韬）：联机与平台
      Classes/network/LobbyScene.cpp
+     Classes/network/Discovery.cpp
      Classes/network/NetClient.cpp
      Classes/network/NetCommon.cpp
      Classes/network/NetHost.cpp
      Classes/network/NetSession.cpp
+     Classes/network/NetStatusOverlay.cpp
+     Classes/network/Protocol.cpp
      Classes/network/BattleNet.cpp
      Classes/network/MapNet.cpp
      Classes/network/RewardNet.cpp
@@ -118,12 +121,23 @@ list(APPEND GAME_HEADER
      Classes/world/MapScene.h
      Classes/world/MapSceneInternal.h
      Classes/world/MenuScenes.h
+     Classes/world/EventOffer.h
+     Classes/world/EventScene.h
+     Classes/world/MapSymbols.h
+     Classes/world/NodeProtocol.h
+     Classes/world/RoomScene.h
+     Classes/world/Shop.h
+     Classes/world/ShopScene.h
+     Classes/world/TowerGenerator.h
      # [C集成-05] C（刘建韬）：联机与平台
      Classes/network/LobbyScene.h
+     Classes/network/Discovery.h
      Classes/network/NetClient.h
      Classes/network/NetCommon.h
      Classes/network/NetHost.h
      Classes/network/NetSession.h
+     Classes/network/NetStatusOverlay.h
+     Classes/network/Protocol.h
      Classes/network/BattleNet.h
      Classes/network/MapNet.h
      Classes/network/RewardNet.h
