@@ -1,5 +1,8 @@
 #include "NetCommon.h"
 
+#include <chrono>
+#include <utility>
+
 namespace net {
 
 bool NetInit() {
@@ -29,14 +32,35 @@ std::vector<std::string> SplitString(const std::string& text, char delimiter) {
   return parts;
 }
 
+std::int64_t NowMillis() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void LineBuffer::SetFilter(LineFilter filter) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  filter_ = std::move(filter);
+}
+
 void LineBuffer::Push(const char* data, int size) {
   std::lock_guard<std::mutex> lock(mutex_);
   buffer_.append(data, static_cast<size_t>(size));
+
+  // 超长且没有换行：视为畸形数据直接丢弃，避免缓冲区被无限撑大。
+  constexpr size_t kMaxPendingBytes = 64 * 1024;
+  if (buffer_.size() > kMaxPendingBytes && buffer_.find('\n') == std::string::npos) {
+    buffer_.clear();
+    return;
+  }
+
   size_t position = buffer_.find('\n');
   while (position != std::string::npos) {
     std::string line = buffer_.substr(0, position);
     buffer_.erase(0, position + 1);
-    if (!line.empty()) inbox_.push(line);
+    if (!line.empty()) {
+      // 心跳等内部消息就地消费，避免进入业务队列后挡住正常消息。
+      if (!filter_ || !filter_(line)) inbox_.push(line);
+    }
     position = buffer_.find('\n');
   }
 }
