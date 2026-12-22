@@ -37,6 +37,8 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
 
  private:
   void OnCreateRoom();
+  // [C集成-08] C（刘建韬）：连接是异步的，成功后统一走这里进入选角。
+  void FinishJoin(const std::string& target);
   void JoinRoom(const std::string& ip);
   void OnReady();
   void OnStartBattle();
@@ -69,6 +71,10 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
   bool hosting_ = false;
   bool peer_ready_ = false;
   bool joined_ = false;
+  // [C集成-08] C（刘建韬）：正在后台连接主机，界面不阻塞，超时或失败给出提示。
+  bool connecting_ = false;
+  float connect_wait_ = 0.0f;
+  std::string pending_ip_;
   std::string ip_ = "127.0.0.1";
   core::CharacterId host_character_ = core::CharacterId::kWarrior;
   core::CharacterId client_character_ = core::CharacterId::kPoisoner;

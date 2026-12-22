@@ -247,6 +247,7 @@ void LobbyScene::RefreshRoomList() {
 }
 
 void LobbyScene::SelectRoom(int index) {
+  if (connecting_ || joined_ || hosting_) return;
   if (index < 0 || index >= static_cast<int>(room_ips_.size())) return;
   const std::string& ip = room_ips_[index];
   if (ip.empty()) return;
@@ -466,18 +467,30 @@ void LobbyScene::OnCreateRoom() {
 }
 
 void LobbyScene::JoinRoom(const std::string& ip) {
-  if (hosting_ || joined_) return;
+  if (hosting_ || joined_ || connecting_) return;
 
   // [C集成-07] C（刘建韬）：以原生输入框里的地址为准；房间列表选择会同步写回 ip_。
   std::string target = ip_edit_ != nullptr ? ip_edit_->getText() : ip;
   if (target.empty()) target = ip;
   if (target.empty()) return;
 
+  // [C集成-08] C（刘建韬）：Join 只启动后台连接并立即返回，避免 connect 卡住界面；
+  // 连接结果由 update() 轮询 State() 判断。
   if (!net::NetSession::Get().Join(target, net::kPort)) {
     status_label_->setString("连接失败，请检查 IP 或稍后重试");
     return;
   }
   ip_ = target;
+  pending_ip_ = target;
+  connecting_ = true;
+  connect_wait_ = 0.0f;
+  SetEntryVisible(false);
+  SetRoomListVisible(false);
+  status_label_->setString("正在连接 " + target + " …");
+}
+
+// [C集成-08] C（刘建韬）：后台连接成功后进入选角，原同步版本的主体搬到这里。
+void LobbyScene::FinishJoin(const std::string& target) {
   joined_ = true;
   SetEntryVisible(false);
   SetRoomListVisible(false);
@@ -522,6 +535,30 @@ void LobbyScene::OnStartBattle() {
 
 void LobbyScene::update(float delta) {
   net::NetSession& session = net::NetSession::Get();
+
+  // [C集成-08] C（刘建韬）：异步连接期间每帧轮询结果，4 秒仍未连上就提示失败。
+  if (connecting_) {
+    connect_wait_ += delta;
+    const net::NetSession::LinkState state = session.State();
+    if (state == net::NetSession::LinkState::kConnected) {
+      connecting_ = false;
+      FinishJoin(pending_ip_);
+      return;
+    }
+    if (connect_wait_ >= 4.0f || session.ReconnectAttempts() >= 4 ||
+        state == net::NetSession::LinkState::kHostGone) {
+      connecting_ = false;
+      session.Close();
+      status_label_->setString("连接失败，请检查 IP 或稍后重试");
+      SetEntryVisible(true);
+      SetRoomListVisible(true);
+      SetCharacterSelectVisible(false);
+      ready_button_->setVisible(false);
+      return;
+    }
+    status_label_->setString("正在连接 " + pending_ip_ + " …");
+    return;
+  }
 
   // 客户端：每帧刷新局域网房间列表（主机自身不需要）。
   if (!hosting_ && !joined_) {
