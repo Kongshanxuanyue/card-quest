@@ -58,7 +58,7 @@ class CardQuestApp final : public Application {
     if (const auto* assets = std::getenv("CARDQUEST_RESOURCES"))
       FileUtils::getInstance()->addSearchPath(assets, true);
 #endif
-    auto view = GLViewImpl::createWithRect("CardQuest", {0, 0, 960, 640});
+    auto view = GLViewImpl::createWithRect("CardQuest", {0, 0, 960, 640}, 1.0f, /*resizable=*/true);
     if (!view) return false;
     director->setOpenGLView(view);
     view->setDesignResolutionSize(960, 640, ResolutionPolicy::SHOW_ALL);
