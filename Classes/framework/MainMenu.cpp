@@ -11,6 +11,7 @@
 #include "content/Content.h"
 #include "content/ContentInternal.h"
 #include "network/NetSession.h"
+#include "ui/UIEditBox/UIEditBox.h"
 #include "world/Run.h"
 
 namespace {
@@ -42,8 +43,9 @@ Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSo
              {294, 306}, {221, 327}, 22);
   MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
   MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
-  const auto style = warden ? "聚气增加能量，配合力量与易伤打出连击。" : "叠加中毒并过牌回能，用催化引爆毒层。";
-  MakeLeftLabel(pane, style, 18, 404, 378, kText);
+  const auto style = warden ? "压梁式留盾，卸甲锤施加易伤，再用连击追打。"
+                            : "叠毒后用催化追加伤害，萃毒针能施毒并回能。";
+  MakeLeftLabel(pane, style, 18, 404, 378, kText, {470, 34});
   MakePanel(pane, {469, 1}, {638, 347}, kLine);
   DeckList(pane, role, 405, 315, 460);
   // 仅在点击出发时开局，切换角色只更换预览。
@@ -61,7 +63,7 @@ Scene* CharacterSelect(const StartSolo& start) {
   MakePanel(scene, {960, 640}, {480, 320}, {8, 19, 30, 165});
   BackButton(scene, [] { Director::getInstance()->popScene(); });
   MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
-  MakeLeftLabel(scene, "沿随机路线攀登十五层钟楼，经历战斗、精英、事件、歇脚与雾市；也可在地图切换八层快速模式。", 17, 48, 544, kMuted);
+  MakeLeftLabel(scene, "点击右上角切换角色。单人冒险默认十五层，可在地图切换八层快速模式。", 17, 48, 544, kMuted);
   auto warrior = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start);
   auto herbalist = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start);
   herbalist->setVisible(false);
@@ -195,10 +197,14 @@ void DecorateLobby(cocos2d::Scene* scene) {
   }
   if (!background || background->getChildByName("lobby-panel")) return;
   for (auto child : scene->getChildren()) {
+    if (auto box = dynamic_cast<ui::EditBox*>(child)) {
+      box->setFontColor(Color3B(29, 47, 65));
+      box->setPlaceholderFontColor(Color3B(78, 99, 119));
+    }
     if (auto label = dynamic_cast<Label*>(child)) {
       if (label->getPositionY() >= 515 || std::abs(label->getPositionX() - 480) >= 10) continue;
       label->enableWrap(false);
-      label->setDimensions(424, 28);
+      label->setDimensions(524, 28);
       label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
       label->setOverflow(Label::Overflow::SHRINK);
     }
@@ -209,17 +215,16 @@ void DecorateLobby(cocos2d::Scene* scene) {
     }
   }
   PageGround(background);
-  Surface(background, {456, 414}, {480, 308}, kPanel, 26, true)->setName("lobby-panel");
-  MakeLeftLabel(background, "加入方式", 21, 744, 468, kCyan);
-  MakeLeftLabel(background, "同机双开可直接加入。", 16, 744, 425, kText);
-  MakeLeftLabel(background, "局域网可点选左侧房间，\n或用退格键清空地址，\n输入房主的 IPv4 地址。",
-                16, 744, 368, kMuted, {199, 80});
+  // 中间留给 C 的房间列表和两个原生输入框。
+  Surface(background, {572, 432}, {480, 308}, kPanel, 26, true)->setName("lobby-panel");
+  MakeLabel(background, "同机双开用 127.0.0.1。两台电脑联机请填房主的局域网 IPv4 地址。",
+            16, {480, 70}, kMuted);
   for (const auto& role : core::Characters()) {
     const bool warrior = role.id == core::CharacterId::kWarrior;
-    const float x = warrior ? 126.f : 834.f;
+    const float x = warrior ? 99.f : 861.f;
     RoundedArt(background, warrior ? "ui/warden.jpg" : "ui/herbalist.jpg",
-               {194, 134}, {x, 231}, 20, true);
-    MakeTitle(background, role.name, 22, {x, 140}, kText);
-    MakeLabel(background, warrior ? "留盾 · 易伤 · 连击" : "叠毒 · 催化 · 回能", 16, {x, 109}, kCyan);
+               {154, 188}, {x, 351}, 21, true);
+    MakeTitle(background, role.name, 23, {x, 224}, kText);
+    MakeLabel(background, warrior ? "留盾 · 易伤 · 连击" : "叠毒 · 催化 · 回能", 16, {x, 190}, kCyan);
   }
 }

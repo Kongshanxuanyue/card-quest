@@ -145,7 +145,7 @@ bool IsPlayableCard(int id) {
   return GetCard(id).id > 0;
 }
 
-// 货架显示牌名，事件页附带费用，确认页用「」标出牌名。完整匹配可区分催化和烈性催化。
+// B 的房间界面传给 D 的是标题。完整匹配牌名，避免把烈性催化认成催化。
 const CardDef* FindShopCard(const std::string& title) {
   for (const auto& entry : Entries()) {
     const auto& name = entry.card.name;
@@ -197,7 +197,7 @@ std::string RewardDirectionText(int id) {
   if (card.hits > 1) return "连击 ×" + std::to_string(card.hits);
   if (card.block && card.draw) return "加盾抽牌";
   if (card.damage && card.block) return "攻防";
-  if (card.consume_poison) return "引爆";
+  if (card.consume_poison) return "催化";
   if (card.poison && card.draw) return "施毒抽牌";
   if (card.poison && card.block) return "施毒加盾";
   if (card.poison && card.damage) return "攻击施毒";

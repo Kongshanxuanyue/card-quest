@@ -27,12 +27,23 @@ void StyleScene(Scene* scene) {
     director->setNotificationNode(nullptr);
     return;
   }
-  if (!director->getNotificationNode()) director->setNotificationNode(NetStatusOverlay::create());
   auto status = director->getNotificationNode();
-  // 地图提示放在队伍信息下方。战斗和奖励页用顶部的空位。
+  if (!status) {
+    status = NetStatusOverlay::create();
+    director->setNotificationNode(status);
+  }
+  // 断线提示放在队伍信息下方或战斗标题上方，延迟始终留在右上角。
   const bool map = scene->getChildByName("map-root") != nullptr;
-  status->setScale(map ? 1.f : .85f);
-  status->setPosition(map ? Vec2(0, 488) : Vec2(72, 588));
+  for (auto child : status->getChildren()) {
+    if (auto panel = dynamic_cast<LayerColor*>(child)) {
+      panel->setIgnoreAnchorPointForPosition(false);
+      panel->setAnchorPoint(Vec2::ANCHOR_MIDDLE);
+      panel->setScale(.82f);
+      panel->setPosition(480, map ? 553 : 619);
+    } else if (auto latency = dynamic_cast<Label*>(child)) {
+      latency->setPositionY(635);
+    }
+  }
 }
 
 class CardQuestApp final : public Application {

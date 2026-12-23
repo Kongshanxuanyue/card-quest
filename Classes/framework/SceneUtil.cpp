@@ -330,18 +330,15 @@ void BackButton(Node* parent, const std::function<void()>& action) {
 
 Label* MakeLabel(Node* parent, const std::string& text, int size,
                  const Vec2& position, const Color3B& color) {
-  // 雾市和事件选牌先画标题再画说明，只有说明行使用卡表，读完即清除标记。
-  auto shop_card = parent->getChildByName("shop-card");
-  const bool shop_detail = shop_card && (color == palette::kText || color == palette::kMuted);
-  auto event_card = shop_detail ? nullptr : parent->getChildByName("event-card");
-  const bool event_detail = event_card && color == palette::kCyan;
-  const auto shown = shop_detail ? core::CardEffectText(core::GetCard(shop_card->getTag()))
-                   : event_detail ? core::CardEffectText(core::GetCard(event_card->getTag()))
-                   : text;
+  // 货架的青色行是费用，事件选牌的青色行才是说明。
+  auto title = parent->getChildByName("room-card");
+  const bool shop = title && dynamic_cast<core::ShopScene*>(parent->getScene());
+  const bool detail = title && (shop ? color == palette::kText || color == palette::kMuted
+                                    : color == palette::kCyan);
+  const auto shown = detail ? core::CardEffectText(core::GetCard(title->getTag())) : text;
   auto label = GameLabel(shown, size, size >= 28);
-  if (shop_detail) shop_card->setName("");
-  if (event_detail) {
-    event_card->setName("");
+  if (detail) title->setName("");
+  if (detail && !shop) {
     label->setDimensions(186, 54);
     label->setAlignment(TextHAlignment::CENTER, TextVAlignment::CENTER);
     label->setOverflow(Label::Overflow::SHRINK);
@@ -379,15 +376,11 @@ Label* MakeLeftLabel(Node* parent, const std::string& text, int size, float x, f
 
 Label* MakeTitle(Node* parent, const std::string& text, int size, Vec2 position, Color3B color) {
   auto label = GameLabel(text, size, true);
-  auto* scene = parent->getScene();
-  if (dynamic_cast<core::ShopScene*>(scene)) {
+  // 事件确认页展示生命和铜钱变化，只有选牌页的标题带费用。
+  auto room = dynamic_cast<core::RoomScene*>(parent->getScene());
+  if (room && (dynamic_cast<core::ShopScene*>(room) || text.find(" · ") != std::string::npos)) {
     if (const auto* card = core::FindShopCard(text)) {
-      label->setName("shop-card");
-      label->setTag(card->id);
-    }
-  } else if (dynamic_cast<core::RoomScene*>(scene) && text.find(" · ") != std::string::npos) {
-    if (const auto* card = core::FindShopCard(text)) {
-      label->setName("event-card");
+      label->setName("room-card");
       label->setTag(card->id);
     }
   }

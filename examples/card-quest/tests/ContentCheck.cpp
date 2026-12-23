@@ -14,6 +14,7 @@
 
 namespace {
 int failures = 0;
+int coin_errors = 0;
 
 void Check(bool ok, const char* message) {
   if (ok) return;
@@ -48,12 +49,19 @@ void CheckCards(const core::CharacterDef& role) {
   Check(ids.size() == 10, "gallery size");
   for (int id : ids) {
     const auto& card = GetCard(id);
-    Check(card.id == id && !CardEffectText(card).empty(), "catalog entry");
+    const auto text = CardEffectText(card);
+    Check(card.id == id && !text.empty(), "catalog entry");
     Check(IsPlayableCard(id) && playable.count(id) != 0, "gallery membership");
     Check(FindShopCard(card.name) == &card &&
           FindShopCard(card.name + " · " + std::to_string(card.cost) + " 费") == &card &&
           FindShopCard("购买「" + card.name + "」") == &card &&
-          FindShopCard("移除「" + card.name + "」") == &card, "shop card title");
+          FindShopCard("移除「" + card.name + "」") == &card, "room card title");
+    if (card.retain_block) Check(text.find("保留") != std::string::npos, "retain block text");
+    if (card.strength) Check(text.find("力量") != std::string::npos, "strength text");
+    if (card.vulnerable) Check(text.find("易伤") != std::string::npos, "vulnerable text");
+    if (card.energy) Check(text.find("能量") != std::string::npos, "energy text");
+    if (card.hits > 1) Check(text.find("连击") != std::string::npos, "multiple hits text");
+    if (card.consume_poison) Check(text.find("毒层") != std::string::npos, "catalyst text");
   }
 }
 
@@ -150,51 +158,120 @@ void CheckBattle() {
   Check(!client.ApplySnapshot("P|") && client.Serialize() == state, "invalid snapshot");
 }
 
+bool LeaveRoom(core::Run& run, core::NodeType type) {
+  const auto ticket = run.room_ticket();
+  if (type == core::room::kShop) return run.LeaveShop(ticket);
+  if (type == core::room::kEvent) return run.CompleteEvent(ticket);
+  if (type == core::room::kRest) return run.ConfirmRest(ticket);
+  return false;
+}
+
+void CheckBattleRewards(core::Run& run) {
+  using namespace core;
+  const auto before = run.players();
+  const auto cards = run.EnsureReward();
+  const auto loot = run.RollLoot();
+  if (cards.size() != 2 || loot.size() != 2) {
+    Check(false, "reward seats");
+    return;
+  }
+  Check(cards == run.EnsureReward(), "reward order");
+  for (int seat = 0; seat < 2; ++seat) {
+    const auto pool = RewardCardIds(before[seat].id);
+    const auto& offers = cards[seat];
+    const std::set<int> unique(offers.begin(), offers.end());
+    Check(offers.size() == 3 && unique.size() == 3, "three choices");
+    for (int id : offers) Check(std::count(pool.begin(), pool.end(), id) == 1, "card owner");
+
+    const auto payout = PreviewPayout(before[seat], run.current_node_type());
+    const auto& player = run.players()[seat];
+    Check(player.coins == before[seat].coins + payout.coins, "battle coins");
+    if (run.quick_mode()) {
+      Check(player.coins == kStartingCoins + (run.floor() + 1) * kBattleCoins, "quick coins");
+    }
+    const auto& relic = loot[seat].relic;
+    if (payout.relic_ids.empty()) {
+      Check(relic.empty() && player.relics == before[seat].relics, "no new relic");
+    } else {
+      Check(std::count(payout.relic_ids.begin(), payout.relic_ids.end(), relic) == 1 &&
+            std::count(player.relics.begin(), player.relics.end(), relic) == 1, "elite relic");
+    }
+  }
+  // RollLoot 已经入账。选牌或跳过都不应改变界面上显示的余额。
+  const int coins[] = {run.players()[0].coins, run.players()[1].coins};
+  const int floor = run.floor();
+  run.TakeReward(0, -1);
+  for (int seat = 0; seat < 2; ++seat) {
+    if (run.players()[seat].coins == coins[seat]) continue;
+    if (++coin_errors <= 4) {
+      std::printf("FAIL TakeReward coins: seed %u, floor %d, seat %d, %d -> %d\n",
+                  run.last_seed(), floor + 1, seat, coins[seat], run.players()[seat].coins);
+    }
+  }
+  run.TakeReward(0, -1);  // 重复确认不能再加牌或推进楼层。
+}
+
 void CheckRun() {
   using namespace core;
   auto& run = Run::Get();
+  std::set<NodeType> visited;
   for (unsigned seed = 1; seed <= 100; ++seed) {
     // 房主可以选任一角色，卡牌与遗物归属应当跟随角色。
     CharacterId roles[] = {CharacterId::kWarrior, CharacterId::kPoisoner};
     if (seed % 2 == 0) std::swap(roles[0], roles[1]);
     run.NewCoopGame(roles[0], seed);
     run.SetCharacter(1, roles[1]);
-    for (int floor = 0; floor < tower::quick_levels - 1; ++floor) {
-      run.ChooseNode(1);
-      const auto cards = run.EnsureReward();
-      const auto loot = run.RollLoot();
-      if (cards.size() != 2 || loot.size() != 2) {
-        Check(false, "reward seats");
+    const bool quick = run.quick_mode();
+    const int levels = quick ? tower::quick_levels : 15;
+    if (run.floor_count() != levels || run.players().size() != 2) {
+      Check(false, "cooperative setup");
+      return;
+    }
+    Check(run.players()[0].id == roles[0] && run.players()[1].id == roles[1], "seat roles");
+    int battles = 0;
+    for (int floor = 0; floor < levels; ++floor) {
+      // 随机地图的下一层只开放与当前位置连通的节点。
+      const int count = static_cast<int>(run.map()[floor].size());
+      int index = 0;
+      while (index < count && !run.CanEnterNode(index)) ++index;
+      if (index < count) run.ChooseNode(index);
+      if (run.chosen_node() != index) {
+        Check(false, "reachable node");
         return;
       }
-      Check(cards == run.EnsureReward(), "reward order");
-      for (int seat = 0; seat < 2; ++seat) {
-        const auto pool = RewardCardIds(roles[seat]);
-        const auto& offers = cards[seat];
-        const std::set<int> unique(offers.begin(), offers.end());
-        Check(offers.size() == 3 && unique.size() == 3, "three choices");
-        for (int id : offers) Check(std::count(pool.begin(), pool.end(), id) == 1, "card owner");
-        // 普通战只给铜钱。反复打开或确认奖励都不能重复入账。
-        const auto& player = run.players()[seat];
-        Check(loot[seat].relic.empty() && player.relics.empty(), "normal battle relic");
-        Check(player.coins == kStartingCoins + (floor + 1) * kBattleCoins, "battle coins");
+      const auto type = run.current_node_type();
+      visited.insert(type);
+      if (floor == levels - 1) break;
+      if (type == NodeType::kBattle || type == room::kElite) {
+        CheckBattleRewards(run);
+        ++battles;
+      } else {
+        Check(!quick && run.EnsureReward().empty() && run.RollLoot().empty(), "no room rewards");
+        Check(LeaveRoom(run, type), "leave noncombat room");
       }
-      run.TakeReward(0, -1);
-      run.TakeReward(0, -1);  // 重复确认不能再次加牌或推进楼层。
+      if (run.floor() != floor + 1) {
+        Check(false, "advance exactly one floor");
+        return;
+      }
     }
     const auto seats = run.MakeSetups();
-    Check(run.boss_floor() && seats.size() == 2 &&
-          seats[0].deck.size() == static_cast<std::size_t>(10 + tower::quick_levels - 1) &&
+    Check(run.boss_floor() && run.current_node_type() == NodeType::kBoss && seats.size() == 2 &&
+          seats[0].deck.size() == static_cast<std::size_t>(10 + battles) &&
           seats[1].deck.size() == 10, "pick and skip");
-    run.ChooseNode(0);
     const auto& boss = run.CurrentEnemy().enemy_id;
-    Check(boss == "quick_mirror" || boss == "quick_bell_lord", "cooperative boss");
+    Check(quick ? boss == "quick_mirror" || boss == "quick_bell_lord"
+                : boss == "mirror" || boss == "bell_lord", "cooperative boss");
     Check(run.EnsureReward().empty() && run.RollLoot().empty(), "no boss card or loot");
     run.SetHp(0, 1);
     Check(!run.chapter_finished(), "wait for second seat");
     run.SetHp(1, 1);
     Check(run.chapter_finished(), "boss settlement");
   }
+  if (!run.quick_mode()) {
+    Check(visited.count(room::kElite) && visited.count(room::kEvent) &&
+          visited.count(room::kShop) && visited.count(room::kRest), "15-floor room coverage");
+  }
+  std::printf("Co-op: %d floors, %zu node types, 100 seeds\n", run.floor_count(), visited.size());
   run.NewGame(CharacterId::kWarrior, 7);
   Check(run.floor_count() == 15 && !run.quick_mode(), "seeded 15-floor solo");
   run.Reset();
@@ -240,7 +317,7 @@ void CheckAssetsAndEnemies() {
     }
   }
   for (const auto& relic : Relics()) {
-    Check(!FindShopCard(relic.name), "relic description");
+    Check(!relic.desc.empty() && !FindShopCard(relic.name), "relic description");
     Check(files->isFileExist("ui/relics/" + relic.id + ".jpg"), "missing relic art");
   }
   for (int floor = 0; floor < tower::quick_levels; ++floor) {
@@ -276,6 +353,11 @@ int main() {
   CheckCardMechanics();
   CheckBattle();
   CheckRun();
-  if (!failures) std::puts("PASS 20 cards, 8 relics, 12 enemies, battle snapshots and 100 chapter seeds");
-  return failures ? 1 : 0;
+  if (coin_errors) std::printf("FAIL TakeReward balance changes: %d seat results\n", coin_errors);
+  if (failures || coin_errors) {
+    std::printf("Other failed checks: %d\n", failures);
+    return 1;
+  }
+  std::puts("PASS 20 cards, 8 relics, 12 enemies, battle snapshots and 100 chapter seeds");
+  return 0;
 }
