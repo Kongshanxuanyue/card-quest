@@ -1,6 +1,8 @@
 #include "BattleScene.h"
 
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <string>
 
 #include "Battle.h"
@@ -114,6 +116,9 @@ class BattleScene : public Scene {
   bool pending_ = false;
   float wait_ = 0;
   int page_ = 0;
+  enum class Pile { kNone, kDraw, kDiscard, kAll };
+  Pile pile_ = Pile::kNone;
+  int pile_page_ = 0;
   int offset_ = 0;
   bool show_relics_ = false;
   bool refreshing_ = false;
@@ -267,22 +272,86 @@ class BattleScene : public Scene {
     }
   }
 
+  void ShowPile(Pile pile) {
+    if (refreshing_ || battle_.over()) return;
+    pile_ = pile;
+    pile_page_ = 0;
+    Refresh();
+  }
+
+  // 保持战斗场景运行，查看期间继续处理队友操作与结算消息。
+  void DrawPileView(const Player& player) {
+    MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
+    MakeButton(this, "返回战斗", {847, 584}, [this] { ShowPile(Pile::kNone); }, 18);
+    if (!player.HasPileDetails()) {
+      MakeLabel(this, "主机仅同步了牌堆张数，请使用同一版本联机", 21, {480, 320}, kMuted);
+      return;
+    }
+    string title;
+    std::vector<int> cards;
+    if (pile_ == Pile::kDraw) {
+      title = "抽牌堆";
+      cards = player.DrawCards();
+    } else if (pile_ == Pile::kDiscard) {
+      title = "弃牌堆";
+      cards = player.DiscardCards();
+    } else {
+      title = "完整牌组";
+      cards = player.AllCards();
+    }
+    MakeLabel(this, title + "    " + to_string(cards.size()) + " 张", 28, {156, 584}, kGold);
+    if (cards.empty()) {
+      MakeLabel(this, title + "为空", 23, {480, 320}, kMuted);
+      return;
+    }
+    const string hint = pile_ == Pile::kDraw ? "按种类展示，抽取顺序隐藏" :
+                        pile_ == Pile::kAll ? "包含手牌、抽牌堆和弃牌堆" : "同名卡牌合并展示";
+    MakeLabel(this, hint, 18, {480, 583}, kMuted);
+    std::map<int, int> totals;
+    for (int id : cards) ++totals[id];
+    constexpr int kKindsPerPage = 3;
+    const int kinds = static_cast<int>(totals.size());
+    const int pages = (kinds + kKindsPerPage - 1) / kKindsPerPage;
+    pile_page_ = std::min(pile_page_, pages - 1);
+    const int first = pile_page_ * kKindsPerPage;
+    const int visible = std::min(kKindsPerPage, kinds - first);
+    auto entry = totals.begin();
+    std::advance(entry, first);
+    for (int i = 0; i < visible; ++i, ++entry) {
+      const float x = 480 + 266.f * (i - (visible - 1) / 2.f);
+      uiutil::MakeBigCardButton(this, entry->first, {x, 330}, {}, true,
+                                "共 " + to_string(entry->second) + " 张");
+    }
+    if (pages <= 1) return;
+    MakeButton(this, "上一页", {300, 77}, [this] {
+      if (refreshing_) return;
+      --pile_page_;
+      Refresh();
+    }, 18)->setEnabled(pile_page_ > 0);
+    MakeLabel(this, to_string(pile_page_ + 1) + " / " + to_string(pages), 18, {480, 77});
+    MakeButton(this, "下一页", {660, 77}, [this] {
+      if (refreshing_) return;
+      ++pile_page_;
+      Refresh();
+    }, 18)->setEnabled(pile_page_ + 1 < pages);
+  }
+
   void DrawHand(const Player& player) {
     const auto& hand = player.hand();
     const int count = static_cast<int>(hand.size());
     const int pages = (count + kCardsPerPage - 1) / kCardsPerPage;
     page_ = std::min(page_, std::max(0, pages - 1));
-    MakeLabel(this, "抽牌堆  " + to_string(player.DrawPileCount()) +
-              "     弃牌堆  " + to_string(player.DiscardPileCount()), 17, {132, 316}, kMuted);
     MakeButton(this, "结束回合", {833, 316}, [this] { Act(-1); }, 22);
     if (pages > 1) {
-      MakeButton(this, "上一页", {326, 316}, [this] {
+      auto paging = Node::create();
+      addChild(paging);
+      MakeButton(paging, "上一页", {505, 316}, [this] {
         if (refreshing_) return;
         --page_;
         Refresh();
       }, 17)->setEnabled(page_ > 0);
-      MakeLabel(this, to_string(page_ + 1) + " / " + to_string(pages), 18, {480, 316});
-      MakeButton(this, "下一页", {634, 316}, [this] {
+      MakeLabel(this, to_string(page_ + 1) + "/" + to_string(pages), 17, {594, 316});
+      MakeButton(paging, "下一页", {680, 316}, [this] {
         if (refreshing_) return;
         ++page_;
         Refresh();
@@ -312,6 +381,10 @@ class BattleScene : public Scene {
     const int seat = network_.MyPlayerIndex();
     const Player& player = *battle_.GetPlayer(seat);
     const Enemy& enemy = *battle_.GetEnemy();
+    if (pile_ != Pile::kNone && !battle_.over()) {
+      DrawPileView(player);
+      return;
+    }
     MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
     string progress = "第 " + to_string(floor_ + 1);
     if (floor_count_ > 0) progress += "/" + to_string(floor_count_);
@@ -336,6 +409,11 @@ class BattleScene : public Scene {
     DrawHealth(this, 711, enemy.name(), enemy.hp(), enemy.max_hp(), foe, kCoral);
     DrawHistory(player);
     if (!battle_.over()) {
+      MakeButton(this, "抽牌堆 " + to_string(player.DrawPileCount()), {89, 316},
+                 [this] { ShowPile(Pile::kDraw); }, 17);
+      MakeButton(this, "弃牌堆 " + to_string(player.DiscardPileCount()), {237, 316},
+                 [this] { ShowPile(Pile::kDiscard); }, 17);
+      MakeButton(this, "完整牌组", {385, 316}, [this] { ShowPile(Pile::kAll); }, 17);
       MakeLabel(this, "敌人意图    " + enemy.IntentText(), 20, {812, 607}, kGold);
       if (player.ended() || player.hp() == 0) {
         MakeLabel(this, player.hp() == 0 ? "已阵亡，正在观战" : "等待队友结束回合",

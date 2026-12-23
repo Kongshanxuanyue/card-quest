@@ -109,6 +109,23 @@ std::size_t Player::DiscardPileCount() const {
   return deck_.DiscardCount();
 }
 
+bool Player::HasPileDetails() const {
+  return DrawPileCount() == deck_.DrawCount() && DiscardPileCount() == deck_.DiscardCount();
+}
+
+std::vector<int> Player::DrawCards() const { return deck_.DrawCards(); }
+
+std::vector<int> Player::DiscardCards() const { return deck_.DiscardCards(); }
+
+std::vector<int> Player::AllCards() const {
+  auto cards = DrawCards();
+  const auto discarded = DiscardCards();
+  cards.insert(cards.end(), discarded.begin(), discarded.end());
+  cards.insert(cards.end(), hand_.begin(), hand_.end());
+  std::sort(cards.begin(), cards.end());
+  return cards;
+}
+
 void Player::DrawToHand(std::size_t count) {
   const std::size_t available = deck_.DrawCount() + deck_.DiscardCount();
   // 先给手牌腾位置，再从抽牌堆移走卡牌。
@@ -630,6 +647,18 @@ bool ReadPlayerStatus(string text, int& round, int& strength, bool& retain) {
   }
   return ReadValue(text, "回合 ", round) && round > 0;
 }
+
+const string kDrawLog = "客方抽牌堆编号 ";
+const string kDiscardLog = "客方弃牌堆编号 ";
+
+string CardList(const vector<int>& cards) {
+  string result;
+  for (int id : cards) {
+    if (!result.empty()) result += ',';
+    result += to_string(id);
+  }
+  return result;
+}
 }  // namespace
 
 std::string Battle::Serialize() const {
@@ -644,11 +673,7 @@ std::string Battle::Serialize() const {
       if (i != 0) data += ',';
       data += p.relics()[i];
     }
-    data += '|';
-    for (std::size_t i = 0; i < p.hand().size(); ++i) {
-      if (i != 0) data += ',';
-      data += to_string(p.hand()[i]);
-    }
+    data += "|" + CardList(p.hand());
     data += "|" + to_string(p.DrawPileCount()) + "|" + to_string(p.DiscardPileCount()) + "@";
   }
   const Enemy& enemy = *impl_->enemy;
@@ -657,6 +682,12 @@ std::string Battle::Serialize() const {
           to_string(enemy.poison());
   if (enemy.vulnerable()) data += " 易伤 " + to_string(enemy.vulnerable());
   data += "|" + enemy.IntentText() + "@L|";
+  // 旧客户端严格解析状态栏。用两条可读的牌堆摘要兼容原有日志格式。
+  if (player_count() == 2 && impl_->players[1].HasPileDetails()) {
+    const auto& guest = impl_->players[1];
+    data += kDrawLog + CardList(guest.DrawCards()) + "~";
+    data += kDiscardLog + CardList(guest.DiscardCards()) + "~";
+  }
   for (const auto& entry : log()) data += PlainText(entry) + "~";
   return data + "@R|" + to_string(over()) + "|" + to_string(win());
 }
@@ -708,6 +739,14 @@ bool Battle::ApplySnapshot(const std::string& snapshot) {
   if (history.size() != 2 || history[0] != "L") return false;
   next->log = Split(history[1], '~');
   if (next->log.back().empty()) next->log.pop_back();
+  if (count == 2 && !next->log.empty() && next->log[0].find(kDrawLog) == 0) {
+    auto& guest = next->players[1];
+    if (next->log.size() < 2 || next->log[1].find(kDiscardLog) != 0 ||
+        !wire::Cards(next->log[0].substr(kDrawLog.size()), guest.deck_.draw_pile_) ||
+        !wire::Cards(next->log[1].substr(kDiscardLog.size()), guest.deck_.discard_pile_) ||
+        !guest.HasPileDetails()) return false;
+    next->log.erase(next->log.begin(), next->log.begin() + 2);
+  }
   next->started = true;
   next->remote = true;
   const string result = "R|" + to_string(next->IsOver()) + "|" + to_string(hp == 0);

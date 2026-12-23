@@ -29,6 +29,10 @@ class Player {
   const std::vector<int>& hand() const;
   std::size_t DrawPileCount() const;
   std::size_t DiscardPileCount() const;
+  bool HasPileDetails() const;
+  std::vector<int> DrawCards() const;
+  std::vector<int> DiscardCards() const;
+  std::vector<int> AllCards() const;
   void DrawToHand(std::size_t count);
   void BeginTurn();
   void FinishTurn();
@@ -41,7 +45,7 @@ class Player {
   friend class Battle;
   int RelicValue(RelicTrigger trigger, RelicEffect effect) const;
   void Heal(int amount);
-  // 快照只提供张数，客户端没有牌堆顺序。
+  // 兼容只提供张数的旧快照。
   int remote_draw_ = -1;
   int remote_discard_ = -1;
   CharacterId id_;
