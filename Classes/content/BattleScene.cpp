@@ -10,6 +10,9 @@
 #include "network/BattleNet.h"
 #include "network/NetSession.h"
 #include "world/Run.h"
+#if __has_include("world/NodeProtocol.h")
+#include "world/NodeProtocol.h"
+#endif
 
 namespace core {
 namespace {
@@ -52,8 +55,15 @@ class BattleScene : public Scene {
   bool Start(const std::function<void(bool)>& finish, bool host) {
     Run& run = Run::Get();
     const auto players = run.MakeSetups();
-    const string& id = run.CurrentEnemy().enemy_id;
+    const MapNode& node = run.CurrentEnemy();
+    const string& id = node.enemy_id;
     if (!finish || players.size() != (host ? 2u : 1u) || id.empty()) return false;
+#if __has_include("world/NodeProtocol.h")
+    // 普通、精英和首领共用战斗入口。商店、事件和休息由地图处理。
+    const auto* route = node_protocol::FindRoute(node.type);
+    if (!route || route->scene != node_protocol::Scene::kBattle) return false;
+    elite_ = node.type == room::kElite;
+#endif
     bool alive = false;
     for (const auto& player : players) {
       if (player.deck.empty()) return false;
@@ -67,6 +77,7 @@ class BattleScene : public Scene {
     }
     finish_ = finish;
     floor_ = run.floor();
+    floor_count_ = run.floor_count();
     if (host) {
       network_.SetPlayHandler([this](int seat, int index) {
         if (index >= 0) Resolve(seat, index);
@@ -84,6 +95,7 @@ class BattleScene : public Scene {
                    const std::function<void(const string&)>& next) {
     if (!next || !battle_.ApplySnapshot(snapshot) || battle_.player_count() != 2) return false;
     floor_ = floor;
+    floor_count_ = Run::Get().floor_count();
     next_ = next;
     network_.StartClient();
     DrawBoard();
@@ -97,6 +109,8 @@ class BattleScene : public Scene {
   net::BattleNet network_;
   std::function<void(const string&)> next_;
   int floor_ = 0;
+  int floor_count_ = 0;
+  bool elite_ = false;
   bool pending_ = false;
   float wait_ = 0;
   int page_ = 0;
@@ -149,8 +163,9 @@ class BattleScene : public Scene {
         run.SetHp(i, battle_.GetPlayer(i)->hp());
       }
       if (battle_.win() && !run.boss_floor()) {
-        run.RollReward();
-        run.RollLoot();
+        // 新版 EnsureReward 同时结算铜钱和遗物，四层版需单独生成战利品。
+        run.EnsureReward();
+        if (run.last_loot().empty()) run.RollLoot();
       }
     }
     if (network_.networked()) network_.BroadcastState(battle_.Serialize());
@@ -298,8 +313,12 @@ class BattleScene : public Scene {
     const Player& player = *battle_.GetPlayer(seat);
     const Enemy& enemy = *battle_.GetEnemy();
     MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
-    MakeLabel(this, "第 " + to_string(floor_ + 1) + " 层     回合 " +
-              to_string(battle_.turn()), 20, {124, 607}, kMuted);
+    string progress = "第 " + to_string(floor_ + 1);
+    if (floor_count_ > 0) progress += "/" + to_string(floor_count_);
+    progress += " 层";
+    if (elite_) progress += " · 精英";
+    if (floor_ + 1 == floor_count_) progress += " · 首领";
+    MakeLabel(this, progress + "    回合 " + to_string(battle_.turn()), 17, {132, 607}, kMuted);
     if (network_.networked() && error_.empty()) {
       const Player& ally = *battle_.GetPlayer(1 - seat);
       const string status = ally.hp() == 0 ? "阵亡" : ally.ended() ? "已结束" : "行动中";
