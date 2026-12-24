@@ -9,6 +9,7 @@
 #include "ui/CocosGUI.h"
 #include "content/Types.h"
 #include "network/Discovery.h"
+#include "network/NetSession.h"
 
 // 联机大厅：局域网房间列表、手动输入 IP、创建/加入房间、选择角色、准备、开始。
 // 地图/主菜单入口由集成层通过 SetNavigation 注入，C 不直接依赖 B/D 的场景类。
@@ -37,6 +38,8 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
 
  private:
   void OnCreateRoom();
+  // [C集成-08] C（刘建韬）：连接是异步的，成功后统一走这里进入选角。
+  void FinishJoin(const std::string& target);
   void JoinRoom(const std::string& ip);
   void OnReady();
   void OnStartBattle();
@@ -66,9 +69,22 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
   void RefreshRoomNameLabel();
   void LeaveRoom();
 
+  // [C集成-09] C（刘建韬）：一键导出 IP、端口、连接状态与最近日志。
+  void ExportDiagnostics();
+
   bool hosting_ = false;
   bool peer_ready_ = false;
   bool joined_ = false;
+  // [C集成-08] C（刘建韬）：正在后台连接主机，界面不阻塞，超时或失败给出提示。
+  bool connecting_ = false;
+  float connect_wait_ = 0.0f;
+  std::string pending_ip_;
+  // [C集成-09] C（刘建韬）：实际监听端口、客户端目标端口与手动连接自动回退标记。
+  int host_port_ = net::kPort;
+  int join_port_ = net::kPort;
+  int pending_port_ = net::kPort;
+  bool join_auto_port_ = false;
+  bool peer_seen_ = false;
   std::string ip_ = "127.0.0.1";
   core::CharacterId host_character_ = core::CharacterId::kWarrior;
   core::CharacterId client_character_ = core::CharacterId::kPoisoner;
@@ -92,6 +108,8 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
   std::vector<net::RoomInfo> room_infos_;
   std::array<cocos2d::MenuItemLabel*, 4> room_buttons_{};
   std::array<std::string, 4> room_ips_{};
+  // [C集成-09] C（刘建韬）：房间列表对应的 TCP 端口，来自发现广播。
+  std::array<int, 4> room_ports_{};
   cocos2d::Menu* room_menu_ = nullptr;
   cocos2d::Label* room_list_title_ = nullptr;
   cocos2d::Label* room_hint_label_ = nullptr;

@@ -16,6 +16,7 @@ class NetClient {
   NetClient() = default;
   ~NetClient();
 
+  // [C集成-08] C（刘建韬）：连接在工作线程内完成并带 2 秒超时，返回 true 表示已开始尝试。
   bool Connect(const std::string& ip, int port);
   bool IsConnected() const { return connected_.load(); }
   // 断线后已经尝试重连的次数，供“正在重连”提示使用。

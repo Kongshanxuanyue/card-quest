@@ -695,12 +695,8 @@ void Run::TakeReward(int host_index, int client_index) {
   }
 
   // 先为双方选中的牌预留空间，再统一写入奖励并推进。
-  // [C集成-07] C（刘建韬）：铜钱按已完成层数结算，主机和客户端必须用同一公式，
-  // 否则 MAP 会把客户端铜钱覆盖回旧值。
-  const int coins = kStartingCoins + (floor() + 1) * kBattleCoins;
-  for (auto& player : impl_->players) {
-    player.coins = coins;
-  }
+  // [C集成-08] C（刘建韬）：铜钱已由 RollLoot 按节点实际奖励累加，
+  // 这里不能再按层数重算覆盖，否则会冲掉商店消费、事件收支和精英奖励。
   for (std::size_t i = 0; i < impl_->reward_cards.size(); ++i) {
     if (choices[i] >= 0) {
       auto& deck = impl_->players[i].deck;

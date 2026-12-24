@@ -14,6 +14,8 @@ namespace net {
 
 // 联机端口属于协议常量，客户端与主机共用
 constexpr int kPort = 9527;
+// [C集成-09] C（刘建韬）：9527 被占用时的备用端口，实际端口会写入发现广播。
+constexpr int kAltPort = 9528;
 
 // 全局网络会话：同一进程只会有一种身份（主机或客户端）
 class NetSession {
@@ -62,6 +64,10 @@ class NetSession {
   // [C集成-01] C（刘建韬）：按前缀查看/取消息，避免场景切换时适配层吞掉下一条消息。
   bool Peek(std::string* line);
   bool TakeIf(const std::string& prefix, std::string* line);
+
+  // [C集成-09] C（刘建韬）：最近关键事件日志，供大厅“导出诊断”使用。
+  void LogEvent(const std::string& text);
+  std::string RecentLog() const;
 
  private:
   NetSession();
