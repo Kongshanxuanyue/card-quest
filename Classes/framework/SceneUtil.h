@@ -3,7 +3,7 @@
 // ============================================================================
 // 主责：D（内容与界面）
 // 范围：函数签名跨模块固定；控件外观、间距和颜色由 D 自由决定。
-// D 内部用的 MakeCardButton / MakeHitArea 在 SceneUtilInternal.h。
+// D 的玻璃按钮和排版工具在 SceneUtilInternal.h。
 // 说明：无状态 UI 工厂。所有函数会自动把控件加到 parent 上，
 //       返回指针只在当前场景内使用，不要跨场景保存。
 // ============================================================================
@@ -35,4 +35,4 @@ cocos2d::MenuItemLabel* MakeBigCardButton(cocos2d::Node* parent, int card_id,
                                           const std::function<void()>& on_click, bool enabled,
                                           const std::string& extra);
 
-}  // namespace uiutil
+}  // uiutil 命名空间

@@ -1,15 +1,19 @@
 #pragma once
 
-// ============================================================================
-// 主责：D（内容与界面）
-// 范围：D 内部头文件，不参与跨模块契约。只有 D 的卡牌界面使用。
-// ============================================================================
-
 #include <string>
+#include <vector>
+
+#include "Types.h"
 
 namespace core {
+struct CardDef;
 
-// 卡面文字：名称、费用和描述。描述文本由 D 自己维护，不放进 CardDef。
-std::string CardText(int id);
-
-}  // namespace core
+// 图鉴与战斗共用同一份卡表，冒险通过起始牌组、RewardCardIds 和 Relics 发放内容。
+std::vector<int> CharacterCardIds(CharacterId role);
+bool IsPlayableCard(int id);
+const CardDef* FindShopCard(const std::string& title);
+std::string CardArtPath(int id);
+std::string CardEffectText(const CardDef& card);
+std::string CardSourceText(int id);
+std::string RewardDirectionText(int id);
+}  // core 命名空间

@@ -79,4 +79,4 @@ std::vector<int> RewardCardIds(CharacterId id);
 
 std::string CharacterName(CharacterId id);
 
-}  // namespace core
+}  // core 命名空间
