@@ -139,6 +139,41 @@ void CheckCardMechanics() {
         herbalist.GetEnemy()->poison() == 1 && herbalist.GetEnemy()->hp() == 26, "poison needle energy");
   Check(play_id(herbalist, 14) && herbalist.GetPlayer(0)->energy() == 1 &&
         herbalist.GetEnemy()->poison() == 0 && herbalist.GetEnemy()->hp() == 16, "fierce catalyze");
+
+  // 镜子看到技能牌会架 6 盾。催化先打 5 点，追伤的 3 点仍须扣掉最后 1 盾。
+  Battle mirror;
+  mirror.Setup({{CharacterId::kPoisoner, "雾药师", 50, 50, {8, 9, 10}, {}}}, "mirror", 41);
+  mirror.Start();
+  Check(play_id(mirror, 8) && mirror.EndTurn(0, &error) && mirror.GetEnemy()->block() == 6, "mirror shield");
+  const int mirror_hp = mirror.GetEnemy()->hp();
+  Check(play_id(mirror, 9) && mirror.GetEnemy()->poison() == 3, "poison through shield");
+  Check(play_id(mirror, 10) && mirror.GetEnemy()->poison() == 0, "catalyst consumes all poison");
+  Check(mirror.GetEnemy()->block() == 0 && mirror.GetEnemy()->hp() == mirror_hp - 2,
+        "catalyst bonus respects block");
+}
+
+void CheckShields() {
+  using namespace core;
+
+  // 故意把撑钟架排在腕绳之前。撞钟步的 3 盾加上腕绳的 2 盾刚好触发加力。
+  Battle relics;
+  relics.Setup({{CharacterId::kWarrior, "守钟人", 40, 50, {3},
+                 {"brace", "wrist_wrap", "dew_cup"}}}, "slime", 41);
+  relics.Start();
+  const auto* owner = relics.GetPlayer(0);
+  Check(relics.PlayCard(0, 0, nullptr) && owner->block() == 3, "three block before turn ends");
+  Check(relics.EndTurn(0, nullptr) && owner->strength() == 1, "wrist wrap before brace");
+  Check(owner->hp() == 40, "dew cup heals one and slime hits for one");
+
+  // 压梁式令镜子防御，11 盾全数保留。下一回合不再出牌，挡下攻击后余盾应清零。
+  Battle retain;
+  retain.Setup({{CharacterId::kWarrior, "守钟人", 50, 50, {5}, {}}}, "mirror", 41);
+  retain.Start();
+  const auto* keeper = retain.GetPlayer(0);
+  Check(retain.PlayCard(0, 0, nullptr) && keeper->block() == 11, "gain eleven block");
+  Check(retain.EndTurn(0, nullptr) && keeper->block() == 11, "retain all remaining block");
+  Check(retain.EndTurn(0, nullptr) && keeper->block() == 0 && keeper->hp() == 50,
+        "retain block only once");
 }
 
 // 对照主机的真实快照，确认客户端看到同一手牌、毒层、回合和生命。
@@ -149,10 +184,17 @@ void CheckBattle() {
               {CharacterId::kPoisoner, "雾药师", 50, 50, {9,9,9,9,9}, {"dropper"}}}, "slime", 71);
   host.Start();
   Check(host.GetPlayer(0)->hand().size() == 6, "herb pouch");
+  // 独立战斗分支和集成版的双人生命倍率不同，按开战生命检查毒伤。
+  const int opening_hp = host.GetEnemy()->hp();
+  Check(opening_hp > 4 && opening_hp == host.GetEnemy()->max_hp(), "enemy starts at full health");
   std::string error;
   Check(host.PlayCard(1, 0, &error) && host.GetEnemy()->poison() == 4, "dropper");
-  Check(host.EndTurn(1, &error) && !host.EndTurn(1, &error) && host.turn() == 1, "wait for ally");
-  Check(host.EndTurn(0, &error) && host.turn() == 2 && host.GetEnemy()->hp() == 26, "turn");
+  Check(host.EndTurn(1, &error) && host.turn() == 1, "wait for ally");
+  Check(!host.EndTurn(1, &error) && host.turn() == 1, "reject duplicate end turn");
+  Check(host.GetEnemy()->hp() == opening_hp && host.GetEnemy()->poison() == 4, "no early poison tick");
+  Check(host.EndTurn(0, &error) && host.turn() == 2, "advance after both players end turn");
+  Check(host.GetEnemy()->hp() == opening_hp - 4, "poison deals four damage");
+  Check(host.GetEnemy()->poison() == 3, "poison decays once");
   const auto state = host.Serialize();
   Check(client.ApplySnapshot(state) && client.Serialize() == state, "snapshot round trip");
   Check(!client.ApplySnapshot("P|") && client.Serialize() == state, "invalid snapshot");
@@ -166,7 +208,7 @@ bool LeaveRoom(core::Run& run, core::NodeType type) {
   return false;
 }
 
-void CheckBattleRewards(core::Run& run) {
+void CheckBattleRewards(core::Run& run, bool guest_picks) {
   using namespace core;
   const auto before = run.players();
   const auto cards = run.EnsureReward();
@@ -175,12 +217,16 @@ void CheckBattleRewards(core::Run& run) {
     Check(false, "reward seats");
     return;
   }
+  if (cards[0].size() != 3 || cards[1].size() != 3) {
+    Check(false, "three choices per seat");
+    return;
+  }
   Check(cards == run.EnsureReward(), "reward order");
   for (int seat = 0; seat < 2; ++seat) {
     const auto pool = RewardCardIds(before[seat].id);
     const auto& offers = cards[seat];
     const std::set<int> unique(offers.begin(), offers.end());
-    Check(offers.size() == 3 && unique.size() == 3, "three choices");
+    Check(unique.size() == 3, "distinct reward cards");
     for (int id : offers) Check(std::count(pool.begin(), pool.end(), id) == 1, "card owner");
 
     const auto payout = PreviewPayout(before[seat], run.current_node_type());
@@ -200,7 +246,17 @@ void CheckBattleRewards(core::Run& run) {
   // RollLoot 已经入账。选牌或跳过都不应改变界面上显示的余额。
   const int coins[] = {run.players()[0].coins, run.players()[1].coins};
   const int floor = run.floor();
-  run.TakeReward(0, -1);
+  const int guest_index = guest_picks ? 2 : -1;
+  auto host_deck = before[0].deck;
+  auto guest_deck = before[1].deck;
+  host_deck.push_back(cards[0][0]);
+  if (guest_picks) guest_deck.push_back(cards[1][2]);
+  run.TakeReward(0, guest_index);
+  Check(run.players()[0].deck == host_deck, "host takes first card");
+  Check(run.players()[1].deck == guest_deck, "guest takes third card or skips");
+  run.TakeReward(0, guest_index);
+  Check(run.players()[0].deck == host_deck && run.players()[1].deck == guest_deck,
+        "duplicate confirmation must not change decks");
   for (int seat = 0; seat < 2; ++seat) {
     if (run.players()[seat].coins == coins[seat]) continue;
     if (++coin_errors <= 4) {
@@ -208,7 +264,6 @@ void CheckBattleRewards(core::Run& run) {
                   run.last_seed(), floor + 1, seat, coins[seat], run.players()[seat].coins);
     }
   }
-  run.TakeReward(0, -1);  // 重复确认不能再加牌或推进楼层。
 }
 
 void CheckRun() {
@@ -228,6 +283,7 @@ void CheckRun() {
       return;
     }
     Check(run.players()[0].id == roles[0] && run.players()[1].id == roles[1], "seat roles");
+    const bool guest_picks = seed <= 50;  // 前 50 局双方选牌，后 50 局客机跳过。
     int battles = 0;
     for (int floor = 0; floor < levels; ++floor) {
       // 随机地图的下一层只开放与当前位置连通的节点。
@@ -243,7 +299,7 @@ void CheckRun() {
       visited.insert(type);
       if (floor == levels - 1) break;
       if (type == NodeType::kBattle || type == room::kElite) {
-        CheckBattleRewards(run);
+        CheckBattleRewards(run, guest_picks);
         ++battles;
       } else {
         Check(!quick && run.EnsureReward().empty() && run.RollLoot().empty(), "no room rewards");
@@ -255,9 +311,10 @@ void CheckRun() {
       }
     }
     const auto seats = run.MakeSetups();
+    const std::size_t host_size = 10 + battles;
+    const std::size_t guest_size = guest_picks ? host_size : 10;
     Check(run.boss_floor() && run.current_node_type() == NodeType::kBoss && seats.size() == 2 &&
-          seats[0].deck.size() == static_cast<std::size_t>(10 + battles) &&
-          seats[1].deck.size() == 10, "pick and skip");
+          seats[0].deck.size() == host_size && seats[1].deck.size() == guest_size, "boss decks");
     const auto& boss = run.CurrentEnemy().enemy_id;
     Check(quick ? boss == "quick_mirror" || boss == "quick_bell_lord"
                 : boss == "mirror" || boss == "bell_lord", "cooperative boss");
@@ -351,6 +408,7 @@ int main() {
   CheckRelics();
   CheckAssetsAndEnemies();
   CheckCardMechanics();
+  CheckShields();
   CheckBattle();
   CheckRun();
   if (coin_errors) std::printf("FAIL TakeReward balance changes: %d seat results\n", coin_errors);
