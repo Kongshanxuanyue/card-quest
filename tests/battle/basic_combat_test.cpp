@@ -91,9 +91,10 @@ int main() {
   CHECK(!battle.PlayCard(0, 0, &error) && !battle.EndTurn(0, &error));
   CHECK(battle.EndTurn(1, &error));
   CHECK(!battle.over() && battle.GetPlayer(0)->hp() == 0);
-  CHECK(battle.GetPlayer(1)->hp() == 20 && battle.GetPlayer(1)->hand().size() == 5);
+  // [C集成-10] C（刘建韬）：双人局敌人攻击同时命中两名存活玩家，两人各受 6 点伤害。
+  CHECK(battle.GetPlayer(1)->hp() == 14 && battle.GetPlayer(1)->hand().size() == 5);
   CHECK(battle.EndTurn(1, &error) && battle.EndTurn(1, &error));
-  CHECK(battle.GetPlayer(1)->hp() == 14);
+  CHECK(battle.GetPlayer(1)->hp() == 8);
 
   battle.Setup({ally}, "test_booster", 2026);
   battle.Start();

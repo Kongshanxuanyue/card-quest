@@ -33,7 +33,8 @@ int main() {
   CHECK(battle.GetEnemy() == nullptr);
   battle.Start();
   enemy = battle.GetEnemy();
-  CHECK(enemy != nullptr && enemy->hp() == 20);
+  // [C集成-10] C（刘建韬）：双人局敌人生命按 1 + 0.9 × (人数 - 1) 放大，20 → 38。
+  CHECK(enemy != nullptr && enemy->hp() == 38 && enemy->max_hp() == 38);
   CHECK(enemy->intent() == nullptr);
   CHECK(battle.GetPlayer(0)->hand().size() == 5);
   CHECK(battle.GetPlayer(1)->hand().size() == 5);

@@ -277,11 +277,11 @@ void Enemy::TakeTurn(std::vector<Player>& players) {
   const int amount = IntentAmount();
   switch (action->type) {
     case IntentType::kAttack:
-      // 双人基础规则先攻击席位顺序中第一位存活的玩家。
+      // [C集成-10] C（刘建韬）：联机人数大于 1 时敌人攻击命中所有存活玩家，
+      // 与 README“敌人攻击同时命中所有存活玩家”的规则一致。
       for (Player& player : players) {
         if (player.hp() > 0) {
           player.TakeDamage(amount);
-          break;
         }
       }
       break;
@@ -398,7 +398,16 @@ void Battle::Start() {
   if (!impl_->enemy_id.empty()) {
     const EnemyDef& definition = core::GetEnemy(impl_->enemy_id);
     if (definition.id == impl_->enemy_id && definition.hp > 0) {
-      impl_->enemy = std::make_unique<Enemy>(definition);
+      // [C集成-10] C（刘建韬）：联机人数加成 1 + 0.9 × (人数 - 1)，双人即 1.9 倍，
+      // 单人保持原血量；四舍五入与原版 ScaleMaxHp 一致。
+      EnemyDef scaled = definition;
+      if (impl_->players.size() > 1) {
+        const float factor =
+            1.0f + 0.9f * static_cast<float>(impl_->players.size() - 1);
+        scaled.hp = std::max(1, static_cast<int>(
+            static_cast<float>(definition.hp) * factor + 0.5f));
+      }
+      impl_->enemy = std::make_unique<Enemy>(scaled);
       impl_->log.push_back("遭遇" + definition.name + "，战斗开始");
     }
   }
