@@ -51,20 +51,52 @@ struct Choices {
   int client = -2;
 };
 
+// 四层集成版没有房间编号。新版地图重开同一种子时也会分配新编号。
+unsigned long long CurrentTicket() {
+#if __has_include("world/NodeProtocol.h")
+  return Run::Get().room_ticket();
+#else
+  return 0;
+#endif
+}
+
 Scene* Reward(const MenuFactory& menu) {
   auto& run = Run::Get();
   const auto offers = run.EnsureReward();
   const auto players = run.MakeSetups();
+  const auto& loot = run.last_loot();
+  if (players.empty() || offers.size() != players.size() ||
+      players.size() != (menu ? 2u : 1u)) {
+    auto retry = Scene::create();
+    uiutil::MakeLabel(retry, "奖励数据未就绪", 22, {480, 370});
+    uiutil::MakeButton(retry, "重新读取", {480, 270}, [menu] { Replace(Reward(menu)); }, 20);
+    return retry;
+  }
+  const string relic = loot.empty() ? "" : loot[0].relic;
   if (!menu) {
-    return uiutil::CreateRewardScene(players[0].deck, offers[0], run.last_loot()[0].relic,
-        [](int choice) {
-          Run::Get().TakeReward(choice, -1);
+    const auto ticket = CurrentTicket();
+    const int floor = run.floor();
+    string hint;
+#if __has_include("world/NodeProtocol.h")
+    if (run.current_node_type() == room::kElite) {
+      hint = relic.empty() ? "精英战胜利 · 遗物已集齐，已发放替代铜钱" :
+                             "精英战胜利 · 铜钱与遗物已入账";
+    } else {
+      hint = "普通战胜利 · 铜钱已入账";
+    }
+#endif
+    return uiutil::CreateRewardScene(players[0].deck, offers[0], relic,
+        [ticket, floor](int choice) {
+          auto& current = Run::Get();
+          if (ticket != CurrentTicket() || current.floor() != floor) return;
+          current.TakeReward(choice, -1);
+          if (current.floor() == floor) return;
           Replace(CreateAdventureMap());
-        });
+        }, hint);
   }
 
   auto choices = std::make_shared<Choices>();
-  auto scene = uiutil::CreateRewardScene(players[0].deck, offers[0], run.last_loot()[0].relic,
+  auto scene = uiutil::CreateRewardScene(players[0].deck, offers[0], relic,
       [choices](int choice) {
         if (choices->host == -2) choices->host = choice;
       });
@@ -111,7 +143,10 @@ Scene* Map(const MenuFactory& menu) {
       Replace(battle);
       return;
     }
-    // 地图在选点后会锁定按钮，创建失败时需要恢复可交互的地图。
+    // 新地图先锁定节点。创建失败要先撤销选点，再重建操作界面。
+#if __has_include("world/NodeProtocol.h")
+    Run::Get().CancelFailedBattleStart();
+#endif
     auto retry = Map(menu);
     uiutil::MakeLabel(retry, "无法开战，请检查角色、牌组和敌人", 18, {480, 100});
     Replace(retry);
@@ -142,35 +177,31 @@ Scene* Waiting(const string& message) {
 
 void Listen(Scene* scene, int floor, const MenuFactory& menu);
 
-// B 的地图入口会直接 ChooseNode。客户端只展示 MAP 给出的当前层并发送投票。
-Scene* ClientMap(const vector<string>& fields, const MenuFactory& menu) {
-  int floor = 0;
-  if (fields.size() < 8 || !wire::Number(fields[1], floor) ||
-      static_cast<std::size_t>(floor) >= fields.size() - 7) return nullptr;
-  const auto nodes = wire::Split(fields[5 + floor], ',');
-  if (nodes.empty() || nodes.size() > 3) return nullptr;
-  int previous = -1;
-  if (fields[4] != "-1" && !wire::Number(fields[4], previous)) return nullptr;
+// 旧菜单的投票入口也使用 B 的路线校验，跨层连接由地图定义。
+Scene* ClientMap(const string& line, const MenuFactory& menu) {
+  auto& run = Run::Get();
+  if (!run.ApplyMap(line)) return nullptr;
+  const auto players = run.MakeSetups();
+  if (players.size() != 2) return nullptr;
+  const int floor = run.floor();
+  const auto& nodes = run.map()[floor];
   auto scene = Waiting("第 " + to_string(floor + 1) + " 层    推荐路线");
   for (int i = 0; i < 2; ++i) {
-    const auto player = wire::Split(fields[fields.size() - 2 + i], ';');
-    if (player.size() != 3) return nullptr;
-    uiutil::MakeLabel(scene, player[0] + "    生命 " + player[1] + " / " + player[2],
+    const auto& player = players[i];
+    uiutil::MakeLabel(scene, player.name + "    生命 " + to_string(player.hp) +
+                      " / " + to_string(player.max_hp),
                       19, {300.f + 360 * i, 488});
   }
   for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
-    const auto node = wire::Split(nodes[i], ':');
-    if (node.size() != 2) return nullptr;
-    const auto& enemy = GetEnemy(node[1]);
-    const bool active = previous < 0 || node[0] == "boss" || std::abs(previous - i) <= 1;
+    const auto& enemy = GetEnemy(nodes[i].enemy_id);
     string name = to_string(i + 1) + "    " + enemy.name;
-    if (fields[3] == to_string(i)) name += "    已推荐";
-    auto button = uiutil::MakeButton(scene, name, {480, 385.f - 94 * i}, [i] {
+    if (run.vote_node() == i) name += "    已推荐";
+    auto button = uiutil::MakeButton(scene, name, {480, 390.f - 80 * i}, [i] {
       net::MapNet vote;
       vote.SetMode(net::MapNet::Mode::kClient);
       vote.SendVote(i);
     }, 22);
-    button->setEnabled(active);
+    button->setEnabled(run.CanEnterNode(i));
   }
   uiutil::MakeLabel(scene, "点击节点推荐路线，等待主机选定", 18, {480, 86});
   Listen(scene, floor, menu);
@@ -201,8 +232,8 @@ Scene* ClientPage(const string& line, int floor, const MenuFactory& menu) {
       if (page) Replace(page);
     });
   }
+  if (line.find("MAP|") == 0) return ClientMap(line, menu);
   const auto fields = wire::Split(line, '|');
-  if (fields[0] == "MAP") return ClientMap(fields, menu);
   if (fields[0] == "REWARD") return ClientReward(fields, floor, menu);
   if (fields[0] == "RESULT" && fields.size() == 3 &&
       (fields[1] == "0" || fields[1] == "1") && !fields[2].empty() &&

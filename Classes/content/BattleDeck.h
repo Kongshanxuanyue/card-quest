@@ -17,8 +17,12 @@ class BattleDeck {
   void DiscardAll(const std::vector<int>& cards);
   std::size_t DrawCount() const;
   std::size_t DiscardCount() const;
+  // 只返回按编号排列的副本，避免展示下一张抽牌。
+  std::vector<int> DrawCards() const;
+  std::vector<int> DiscardCards() const;
 
  private:
+  friend class Battle;
   std::vector<int> draw_pile_;
   std::vector<int> discard_pile_;
   std::mt19937 random_;

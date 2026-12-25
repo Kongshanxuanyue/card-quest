@@ -8,7 +8,8 @@ namespace cocos2d { class Scene; }
 namespace core {
 
 // 单机地图选定节点后调用。没有有效玩家、敌人或回调时返回 nullptr。
-// 点击继续时调用 finish(won)，此时生命已写回 Run，普通胜利的奖励已备好。
+// 点击继续时调用一次 finish(won)。生命已写回 Run，普通或精英胜利的奖励已备好。
+// 新版地图若创建失败，调用方须先 CancelFailedBattleStart() 再恢复地图。
 // 调用方根据 won 和 Run::boss_floor() 切换奖励或结算场景。
 cocos2d::Scene* CreateBattleScene(const std::function<void(bool)>& finish);
 

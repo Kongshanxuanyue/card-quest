@@ -1,6 +1,8 @@
 #include "BattleScene.h"
 
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <string>
 
 #include "Battle.h"
@@ -10,6 +12,9 @@
 #include "network/BattleNet.h"
 #include "network/NetSession.h"
 #include "world/Run.h"
+#if __has_include("world/NodeProtocol.h")
+#include "world/NodeProtocol.h"
+#endif
 
 namespace core {
 namespace {
@@ -52,8 +57,15 @@ class BattleScene : public Scene {
   bool Start(const std::function<void(bool)>& finish, bool host) {
     Run& run = Run::Get();
     const auto players = run.MakeSetups();
-    const string& id = run.CurrentEnemy().enemy_id;
+    const MapNode& node = run.CurrentEnemy();
+    const string& id = node.enemy_id;
     if (!finish || players.size() != (host ? 2u : 1u) || id.empty()) return false;
+#if __has_include("world/NodeProtocol.h")
+    // 普通、精英和首领共用战斗入口。商店、事件和休息由地图处理。
+    const auto* route = node_protocol::FindRoute(node.type);
+    if (!route || route->scene != node_protocol::Scene::kBattle) return false;
+    elite_ = node.type == room::kElite;
+#endif
     bool alive = false;
     for (const auto& player : players) {
       if (player.deck.empty()) return false;
@@ -67,6 +79,7 @@ class BattleScene : public Scene {
     }
     finish_ = finish;
     floor_ = run.floor();
+    floor_count_ = run.floor_count();
     if (host) {
       network_.SetPlayHandler([this](int seat, int index) {
         if (index >= 0) Resolve(seat, index);
@@ -84,6 +97,7 @@ class BattleScene : public Scene {
                    const std::function<void(const string&)>& next) {
     if (!next || !battle_.ApplySnapshot(snapshot) || battle_.player_count() != 2) return false;
     floor_ = floor;
+    floor_count_ = Run::Get().floor_count();
     next_ = next;
     network_.StartClient();
     DrawBoard();
@@ -97,9 +111,14 @@ class BattleScene : public Scene {
   net::BattleNet network_;
   std::function<void(const string&)> next_;
   int floor_ = 0;
+  int floor_count_ = 0;
+  bool elite_ = false;
   bool pending_ = false;
   float wait_ = 0;
   int page_ = 0;
+  enum class Pile { kNone, kDraw, kDiscard, kAll };
+  Pile pile_ = Pile::kNone;
+  int pile_page_ = 0;
   int offset_ = 0;
   bool show_relics_ = false;
   bool refreshing_ = false;
@@ -152,8 +171,9 @@ class BattleScene : public Scene {
         run.SetHp(i, battle_.GetPlayer(i)->hp());
       }
       if (battle_.win() && !run.boss_floor()) {
-        run.RollReward();
-        run.RollLoot();
+        // 新版 EnsureReward 同时结算铜钱和遗物，四层版需单独生成战利品。
+        run.EnsureReward();
+        if (run.last_loot().empty()) run.RollLoot();
       }
     }
     if (network_.networked()) network_.BroadcastState(battle_.Serialize());
@@ -275,22 +295,86 @@ class BattleScene : public Scene {
     }
   }
 
+  void ShowPile(Pile pile) {
+    if (refreshing_ || battle_.over()) return;
+    pile_ = pile;
+    pile_page_ = 0;
+    Refresh();
+  }
+
+  // 保持战斗场景运行，查看期间继续处理队友操作与结算消息。
+  void DrawPileView(const Player& player) {
+    MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
+    MakeButton(this, "返回战斗", {847, 584}, [this] { ShowPile(Pile::kNone); }, 18);
+    if (!player.HasPileDetails()) {
+      MakeLabel(this, "主机仅同步了牌堆张数，请使用同一版本联机", 21, {480, 320}, kMuted);
+      return;
+    }
+    string title;
+    std::vector<int> cards;
+    if (pile_ == Pile::kDraw) {
+      title = "抽牌堆";
+      cards = player.DrawCards();
+    } else if (pile_ == Pile::kDiscard) {
+      title = "弃牌堆";
+      cards = player.DiscardCards();
+    } else {
+      title = "完整牌组";
+      cards = player.AllCards();
+    }
+    MakeLabel(this, title + "    " + to_string(cards.size()) + " 张", 28, {156, 584}, kGold);
+    if (cards.empty()) {
+      MakeLabel(this, title + "为空", 23, {480, 320}, kMuted);
+      return;
+    }
+    const string hint = pile_ == Pile::kDraw ? "按种类展示，抽取顺序隐藏" :
+                        pile_ == Pile::kAll ? "包含手牌、抽牌堆和弃牌堆" : "同名卡牌合并展示";
+    MakeLabel(this, hint, 18, {480, 583}, kMuted);
+    std::map<int, int> totals;
+    for (int id : cards) ++totals[id];
+    constexpr int kKindsPerPage = 3;
+    const int kinds = static_cast<int>(totals.size());
+    const int pages = (kinds + kKindsPerPage - 1) / kKindsPerPage;
+    pile_page_ = std::min(pile_page_, pages - 1);
+    const int first = pile_page_ * kKindsPerPage;
+    const int visible = std::min(kKindsPerPage, kinds - first);
+    auto entry = totals.begin();
+    std::advance(entry, first);
+    for (int i = 0; i < visible; ++i, ++entry) {
+      const float x = 480 + 266.f * (i - (visible - 1) / 2.f);
+      uiutil::MakeBigCardButton(this, entry->first, {x, 330}, {}, true,
+                                "共 " + to_string(entry->second) + " 张");
+    }
+    if (pages <= 1) return;
+    MakeButton(this, "上一页", {300, 77}, [this] {
+      if (refreshing_) return;
+      --pile_page_;
+      Refresh();
+    }, 18)->setEnabled(pile_page_ > 0);
+    MakeLabel(this, to_string(pile_page_ + 1) + " / " + to_string(pages), 18, {480, 77});
+    MakeButton(this, "下一页", {660, 77}, [this] {
+      if (refreshing_) return;
+      ++pile_page_;
+      Refresh();
+    }, 18)->setEnabled(pile_page_ + 1 < pages);
+  }
+
   void DrawHand(const Player& player) {
     const auto& hand = player.hand();
     const int count = static_cast<int>(hand.size());
     const int pages = (count + kCardsPerPage - 1) / kCardsPerPage;
     page_ = std::min(page_, std::max(0, pages - 1));
-    MakeLabel(this, "抽牌堆  " + to_string(player.DrawPileCount()) +
-              "     弃牌堆  " + to_string(player.DiscardPileCount()), 17, {132, 316}, kMuted);
     MakeButton(this, "结束回合", {833, 316}, [this] { Act(-1); }, 22);
     if (pages > 1) {
-      MakeButton(this, "上一页", {326, 316}, [this] {
+      auto paging = Node::create();
+      addChild(paging);
+      MakeButton(paging, "上一页", {505, 316}, [this] {
         if (refreshing_) return;
         --page_;
         Refresh();
       }, 17)->setEnabled(page_ > 0);
-      MakeLabel(this, to_string(page_ + 1) + " / " + to_string(pages), 18, {480, 316});
-      MakeButton(this, "下一页", {634, 316}, [this] {
+      MakeLabel(this, to_string(page_ + 1) + "/" + to_string(pages), 17, {594, 316});
+      MakeButton(paging, "下一页", {680, 316}, [this] {
         if (refreshing_) return;
         ++page_;
         Refresh();
@@ -320,9 +404,17 @@ class BattleScene : public Scene {
     const int seat = network_.MyPlayerIndex();
     const Player& player = *battle_.GetPlayer(seat);
     const Enemy& enemy = *battle_.GetEnemy();
+    if (pile_ != Pile::kNone && !battle_.over()) {
+      DrawPileView(player);
+      return;
+    }
     MakePanel(this, {960, 640}, {480, 320}, {12, 24, 41, 255});
-    MakeLabel(this, "第 " + to_string(floor_ + 1) + " 层     回合 " +
-              to_string(battle_.turn()), 20, {124, 607}, kMuted);
+    string progress = "第 " + to_string(floor_ + 1);
+    if (floor_count_ > 0) progress += "/" + to_string(floor_count_);
+    progress += " 层";
+    if (elite_) progress += " · 精英";
+    if (floor_ + 1 == floor_count_) progress += " · 首领";
+    MakeLabel(this, progress + "    回合 " + to_string(battle_.turn()), 17, {132, 607}, kMuted);
     if (network_.networked() && error_.empty()) {
       const Player& ally = *battle_.GetPlayer(1 - seat);
       const string status = ally.hp() == 0 ? "阵亡" : ally.ended() ? "已结束" : "行动中";
@@ -340,6 +432,11 @@ class BattleScene : public Scene {
     DrawHealth(this, 711, enemy.name(), enemy.hp(), enemy.max_hp(), foe, kCoral);
     DrawHistory(player);
     if (!battle_.over()) {
+      MakeButton(this, "抽牌堆 " + to_string(player.DrawPileCount()), {89, 316},
+                 [this] { ShowPile(Pile::kDraw); }, 17);
+      MakeButton(this, "弃牌堆 " + to_string(player.DiscardPileCount()), {237, 316},
+                 [this] { ShowPile(Pile::kDiscard); }, 17);
+      MakeButton(this, "完整牌组", {385, 316}, [this] { ShowPile(Pile::kAll); }, 17);
       MakeLabel(this, "敌人意图    " + enemy.IntentText(), 20, {812, 607}, kGold);
       if (player.ended() || player.hp() == 0) {
         MakeLabel(this, player.hp() == 0 ? "已阵亡，正在观战" : "等待队友结束回合",
