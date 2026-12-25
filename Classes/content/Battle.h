@@ -42,10 +42,13 @@ class Battle {
 
   bool over() const;
   bool win() const;
+  int turn() const;
   const std::vector<std::string>& log() const;
 
   // 联机快照，格式见 docs/接口契约.md 的 4.4 节。
   std::string Serialize() const;
+  // 传入不含 STATE 前缀的快照。失败保留原状态，成功后只供客户端显示。
+  bool ApplySnapshot(const std::string& snapshot);
 
  private:
   // 实现区：不属于契约，A 可自由调整。

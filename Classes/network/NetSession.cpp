@@ -1,6 +1,9 @@
 #include "network/NetSession.h"
 
 #include <cstdint>
+#include <ctime>
+#include <deque>
+#include <mutex>
 
 #include "NetClient.h"
 #include "NetCommon.h"
@@ -14,6 +17,21 @@ constexpr std::int64_t kHeartbeatIntervalMs = 2000;
 constexpr std::int64_t kHeartbeatTimeoutMs = 6000;
 // 客户端断开超过这个时间仍连不上，就认为主机已经离开。
 constexpr std::int64_t kHostGoneMs = 8000;
+// [C集成-09] C（刘建韬）：诊断日志只保留最近 80 条，避免无限增长。
+constexpr std::size_t kMaxDiagLines = 80;
+
+std::string ClockText() {
+  const std::time_t now = std::time(nullptr);
+  std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &now);
+#else
+  localtime_r(&now, &tm);
+#endif
+  char buffer[16] = {0};
+  std::strftime(buffer, sizeof(buffer), "%H:%M:%S", &tm);
+  return buffer;
+}
 
 }  // namespace
 
@@ -31,6 +49,10 @@ struct NetSession::Impl {
   // 客户端断线计时：超过阈值判定“主机已离开”。
   std::int64_t disconnected_since_ms = 0;
   bool host_gone = false;
+
+  // [C集成-09] C（刘建韬）：诊断用最近事件日志。
+  mutable std::mutex diag_mutex;
+  std::deque<std::string> diag_lines;
 
   bool TransportConnected() const {
     return host_mode ? host.HasClient() : client.IsConnected();
@@ -115,6 +137,9 @@ bool NetSession::StartHost(int port) {
   impl_->started = impl_->host.Start(port);
   impl_->host_port_in_use = !impl_->started && impl_->host.LastBindPortInUse();
   impl_->ResetHeartbeat();
+  // [C集成-09] C（刘建韬）：记录主机启动与端口占用结果。
+  LogEvent(std::string("StartHost port=") + std::to_string(port) +
+           (impl_->started ? " ok" : (impl_->host_port_in_use ? " port_in_use" : " failed")));
   return impl_->started;
 }
 
@@ -124,7 +149,29 @@ bool NetSession::Join(const std::string& ip, int port) {
   impl_->started = impl_->client.Connect(ip, port);
   impl_->host_port_in_use = false;
   impl_->ResetHeartbeat();
+  // [C集成-09] C（刘建韬）：记录客户端开始连接的目标与端口。
+  LogEvent(std::string("Join ") + ip + ":" + std::to_string(port) +
+           (impl_->started ? " started" : " failed"));
   return impl_->started;
+}
+
+// [C集成-09] C（刘建韬）：写入一条带时间戳的诊断日志。
+void NetSession::LogEvent(const std::string& text) {
+  std::lock_guard<std::mutex> lock(impl_->diag_mutex);
+  impl_->diag_lines.push_back(ClockText() + "  " + text);
+  while (impl_->diag_lines.size() > kMaxDiagLines) {
+    impl_->diag_lines.pop_front();
+  }
+}
+
+std::string NetSession::RecentLog() const {
+  std::lock_guard<std::mutex> lock(impl_->diag_mutex);
+  std::string out;
+  for (const auto& line : impl_->diag_lines) {
+    out += line;
+    out += '\n';
+  }
+  return out;
 }
 
 bool NetSession::PeerOnline() const {
@@ -204,6 +251,8 @@ bool NetSession::TakeIf(const std::string& prefix, std::string* line) {
 }
 
 void NetSession::Close() {
+  // [C集成-09] C（刘建韬）：只有确实在运行时才记关闭日志，避免空关闭刷屏。
+  if (impl_->started) LogEvent("Close");
   impl_->host.Stop();
   impl_->client.Stop();
   impl_->started = false;

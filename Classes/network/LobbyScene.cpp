@@ -2,6 +2,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <fstream>
+#include <sstream>
 #include <utility>
 
 #include "content/Content.h"
@@ -176,6 +179,13 @@ bool LobbyScene::init() {
     Navigate(g_main_menu, "主菜单尚未接入");
   }, 15);
 
+  // [C集成-09] C（刘建韬）：一键导出 IP、端口、连接状态与最近日志。
+  uiutil::MakeButton(this, "导出诊断", Vec2(center.x + 320, center.y - 190),
+                     [this]() { ExportDiagnostics(); }, 15);
+  net::NetSession::Get().LogEvent("Lobby init ip=" + local_ip_ +
+                                  " udp=9529 writable=" +
+                                  FileUtils::getInstance()->getWritablePath());
+
   EventListenerKeyboard* listener = EventListenerKeyboard::create();
   listener->onKeyPressed = [this](EventKeyboard::KeyCode code, Event*) { OnKeyPressed(code); };
   _eventDispatcher->addEventListenerWithSceneGraphPriority(listener, this);
@@ -193,7 +203,7 @@ bool LobbyScene::init() {
 
 void LobbyScene::RefreshIpLabel() {
   if (ip_label_ == nullptr) return;
-  ip_label_->setString("主机 IP：" + ip_);
+  ip_label_->setString("主机 IP：" + ip_ + "  端口：" + std::to_string(join_port_));
 }
 
 void LobbyScene::SetEntryVisible(bool visible) {
@@ -231,9 +241,14 @@ void LobbyScene::RefreshRoomList() {
     auto* button = room_buttons_[count];
     if (button == nullptr) continue;
     room_ips_[count] = room.ip;
+    // [C集成-09] C（刘建韬）：记录发现广播里的实际端口，备用端口 9528 时也能正确加入。
+    room_ports_[count] = room.port > 0 ? room.port : net::kPort;
     auto* label = static_cast<Label*>(button->getLabel());
     if (label != nullptr) {
-      label->setString(room.name + "  " + room.ip + "  " + std::to_string(room.players) + "/" +
+      const std::string port_text =
+          room_ports_[count] != net::kPort ? ":" + std::to_string(room_ports_[count]) : "";
+      label->setString(room.name + "  " + room.ip + port_text + "  " +
+                       std::to_string(room.players) + "/" +
                        std::to_string(room.max_players));
     }
     button->setVisible(true);
@@ -252,7 +267,11 @@ void LobbyScene::SelectRoom(int index) {
   const std::string& ip = room_ips_[index];
   if (ip.empty()) return;
 
+  // [C集成-09] C（刘建韬）：列表选择同时同步输入框和广播里的实际端口。
+  if (ip_edit_ != nullptr) ip_edit_->setText(ip.c_str());
   ip_ = ip;
+  join_port_ = room_ports_[index] > 0 ? room_ports_[index] : net::kPort;
+  join_auto_port_ = false;
   RefreshIpLabel();
 
   std::string name;
@@ -263,14 +282,15 @@ void LobbyScene::SelectRoom(int index) {
     }
   }
   status_label_->setString("已选择 " + (name.empty() ? ip : name + "（" + ip + "）") +
-                           "，点击“加入”");
+                           "，端口 " + std::to_string(join_port_) + "，点击“加入”");
 }
 
 void LobbyScene::UpdateHostLabels() {
   if (room_info_label_ == nullptr || host_ip_label_ == nullptr) return;
   const int players = net::NetSession::Get().PeerOnline() ? 2 : 1;
   room_info_label_->setString("房间：" + room_name_ + "  " + std::to_string(players) + "/2");
-  host_ip_label_->setString("本机 IP：" + local_ip_);
+  // [C集成-09] C（刘建韬）：主机信息里显示实际监听端口（9527 或备用 9528）。
+  host_ip_label_->setString("本机 IP：" + local_ip_ + "  端口：" + std::to_string(host_port_));
 }
 
 void LobbyScene::CopyHostIp() {
@@ -346,6 +366,13 @@ void LobbyScene::LeaveRoom() {
   joined_ = false;
   peer_ready_ = false;
   host_gone_flag_ = false;
+  // [C集成-09] C（刘建韬）：返回大厅时复位端口与连接状态。
+  connecting_ = false;
+  join_auto_port_ = false;
+  peer_seen_ = false;
+  host_port_ = net::kPort;
+  join_port_ = net::kPort;
+  pending_port_ = net::kPort;
   input_mode_ = InputMode::kIp;
   broadcaster_.Stop();
 
@@ -380,6 +407,10 @@ void LobbyScene::OnKeyPressed(EventKeyboard::KeyCode code) {
 void LobbyScene::editBoxTextChanged(ui::EditBox* edit_box, const std::string& text) {
   if (edit_box == ip_edit_) {
     ip_ = text;
+    // [C集成-09] C（刘建韬）：手动改 IP 后回到默认端口 9527，由加入逻辑决定是否自动尝试 9528。
+    join_port_ = net::kPort;
+    join_auto_port_ = false;
+    RefreshIpLabel();
   } else if (edit_box == name_edit_) {
     room_name_ = text;
   }
@@ -436,14 +467,25 @@ void LobbyScene::OnCreateRoom() {
   if (name_edit_ != nullptr) name_edit_->setText(room_name_.c_str());
 
   net::NetSession& session = net::NetSession::Get();
-  if (!session.StartHost(net::kPort)) {
-    if (session.LastStartPortInUse()) {
-      status_label_->setString("端口 9527 已被占用：请关闭占用该端口的程序，或换端口后重试");
-    } else {
+  // [C集成-09] C（刘建韬）：9527 被占用时自动尝试备用端口 9528，实际端口写入发现广播。
+  int port = net::kPort;
+  if (!session.StartHost(port)) {
+    if (!session.LastStartPortInUse()) {
       status_label_->setString("创建房间失败，请检查网络后重试");
+      return;
     }
-    return;
+    port = net::kAltPort;
+    session.LogEvent("port 9527 occupied, trying fallback 9528");
+    if (!session.StartHost(port)) {
+      if (session.LastStartPortInUse()) {
+        status_label_->setString("端口 9527 和 9528 均被占用：请关闭占用端口的程序后重试");
+      } else {
+        status_label_->setString("创建房间失败，请检查网络后重试");
+      }
+      return;
+    }
   }
+  host_port_ = port;
   hosting_ = true;
   SetEntryVisible(false);
   SetRoomListVisible(false);
@@ -457,13 +499,19 @@ void LobbyScene::OnCreateRoom() {
   host_ip_label_->setVisible(true);
   copy_ip_button_->setVisible(true);
 
-  // 开始广播房间，客户端无需手输 IP 即可发现。
-  broadcaster_.Start(room_name_, net::kPort);
+  // 开始广播房间，客户端无需手输 IP 即可发现；广播里带实际 TCP 端口。
+  broadcaster_.Start(room_name_, host_port_);
   broadcast_timer_ = 0.0f;
   UpdateHostLabels();
   broadcaster_.Broadcast();
+  session.LogEvent("host ready name=" + room_name_ + " port=" +
+                   std::to_string(host_port_));
 
-  status_label_->setString("房间已创建并广播中，请选择角色并等待对手加入……");
+  if (host_port_ != net::kPort) {
+    status_label_->setString("端口 9527 被占用，已切换到备用端口 9528，房间已创建并广播中……");
+  } else {
+    status_label_->setString("房间已创建并广播中，请选择角色并等待对手加入……");
+  }
 }
 
 void LobbyScene::JoinRoom(const std::string& ip) {
@@ -474,19 +522,43 @@ void LobbyScene::JoinRoom(const std::string& ip) {
   if (target.empty()) target = ip;
   if (target.empty()) return;
 
+  // [C集成-09] C（刘建韬）：支持手动输入 ip:port；未指定端口时沿用列表端口或默认 9527。
+  int port = join_port_ > 0 ? join_port_ : net::kPort;
+  bool explicit_port = false;
+  const auto colon = target.rfind(':');
+  if (colon != std::string::npos && colon > 0) {
+    const std::string port_text = target.substr(colon + 1);
+    if (!port_text.empty() &&
+        port_text.find_first_not_of("0123456789") == std::string::npos) {
+      const int parsed = std::atoi(port_text.c_str());
+      if (parsed > 0 && parsed < 65536) {
+        port = parsed;
+        target = target.substr(0, colon);
+        explicit_port = true;
+      }
+    }
+  }
+
   // [C集成-08] C（刘建韬）：Join 只启动后台连接并立即返回，避免 connect 卡住界面；
   // 连接结果由 update() 轮询 State() 判断。
-  if (!net::NetSession::Get().Join(target, net::kPort)) {
+  if (!net::NetSession::Get().Join(target, port)) {
     status_label_->setString("连接失败，请检查 IP 或稍后重试");
     return;
   }
   ip_ = target;
+  join_port_ = port;
   pending_ip_ = target;
+  pending_port_ = port;
+  // [C集成-09] C（刘建韬）：手动输入 IP 未指定端口时，9527 连不上会自动再试 9528。
+  join_auto_port_ = !explicit_port;
   connecting_ = true;
   connect_wait_ = 0.0f;
   SetEntryVisible(false);
   SetRoomListVisible(false);
-  status_label_->setString("正在连接 " + target + " …");
+  net::NetSession::Get().LogEvent("JoinRoom target=" + target + " port=" +
+                                  std::to_string(port) +
+                                  (join_auto_port_ ? " auto" : ""));
+  status_label_->setString("正在连接 " + target + ":" + std::to_string(port) + " …");
 }
 
 // [C集成-08] C（刘建韬）：后台连接成功后进入选角，原同步版本的主体搬到这里。
@@ -512,11 +584,15 @@ void LobbyScene::FinishJoin(const std::string& target) {
   room_info_label_->setString("房间：" + (name.empty() ? target : name) + "  2/2");
   room_info_label_->setVisible(true);
 
-  status_label_->setString("已连接 " + target + "，请选择角色后点击准备");
+  net::NetSession::Get().LogEvent("joined target=" + target + " port=" +
+                                  std::to_string(join_port_));
+  status_label_->setString("已连接 " + target + ":" + std::to_string(join_port_) +
+                           "，请选择角色后点击准备");
 }
 
 void LobbyScene::OnReady() {
   net::NetSession::Get().Send("READY");
+  net::NetSession::Get().LogEvent("client send READY");
   ready_button_->setVisible(false);
   status_label_->setString("已准备，等待房主开始……");
 }
@@ -527,6 +603,7 @@ void LobbyScene::OnStartBattle() {
     return;
   }
   net::NetSession::Get().Send("START");
+  net::NetSession::Get().LogEvent("host send START");
   core::Run& run = core::Run::Get();
   run.NewCoopGame(host_character_);
   run.SetCharacter(1, client_character_);
@@ -547,6 +624,19 @@ void LobbyScene::update(float delta) {
     }
     if (connect_wait_ >= 4.0f || session.ReconnectAttempts() >= 4 ||
         state == net::NetSession::LinkState::kHostGone) {
+      // [C集成-09] C（刘建韬）：手动 IP 未指定端口且 9527 连不上时，自动再试一次备用端口 9528。
+      if (join_auto_port_ && pending_port_ == net::kPort) {
+        pending_port_ = net::kAltPort;
+        join_port_ = pending_port_;
+        connect_wait_ = 0.0f;
+        session.LogEvent("connect 9527 timeout, trying fallback 9528");
+        if (session.Join(pending_ip_, pending_port_)) {
+          status_label_->setString("端口 9527 无响应，正在尝试备用端口 9528 …");
+          return;
+        }
+      }
+      session.LogEvent("connect failed target=" + pending_ip_ + " port=" +
+                       std::to_string(pending_port_));
       connecting_ = false;
       session.Close();
       status_label_->setString("连接失败，请检查 IP 或稍后重试");
@@ -556,7 +646,8 @@ void LobbyScene::update(float delta) {
       ready_button_->setVisible(false);
       return;
     }
-    status_label_->setString("正在连接 " + pending_ip_ + " …");
+    status_label_->setString("正在连接 " + pending_ip_ + ":" +
+                             std::to_string(pending_port_) + " …");
     return;
   }
 
@@ -579,8 +670,16 @@ void LobbyScene::update(float delta) {
 
   if (!session.Started()) return;
 
-  if (hosting_ && !peer_ready_ && session.PeerOnline()) {
-    status_label_->setString("对手已加入，等待对手准备……");
+  if (hosting_) {
+    if (!session.PeerOnline()) {
+      peer_seen_ = false;
+    } else if (!peer_ready_) {
+      status_label_->setString("对手已加入，等待对手准备……");
+      if (!peer_seen_) {
+        peer_seen_ = true;
+        session.LogEvent("peer joined");
+      }
+    }
   }
 
   std::string line;
@@ -588,13 +687,16 @@ void LobbyScene::update(float delta) {
     if (hosting_) {
       if (line == "READY") {
         peer_ready_ = true;
+        session.LogEvent("host recv READY");
         status_label_->setString("对手已准备，点击开始章节");
       } else if (line.rfind("CHAR ", 0) == 0) {
         client_character_ = static_cast<core::CharacterId>(std::atoi(line.c_str() + 5));
+        session.LogEvent("host recv CHAR " + std::to_string(static_cast<int>(client_character_)));
         status_label_->setString("对手选择了 " + core::CharacterName(client_character_) +
                                  "，等待准备");
       }
     } else if (line == "START") {
+      session.LogEvent("client recv START");
       Navigate(g_map_client, "主机已开始，等待地图场景接入");
       return;
     }
@@ -604,6 +706,7 @@ void LobbyScene::update(float delta) {
   if (joined_) {
     const net::NetSession::LinkState state = session.State();
     if (state == net::NetSession::LinkState::kHostGone) {
+      if (!host_gone_flag_) session.LogEvent("host gone");
       host_gone_flag_ = true;
       return_lobby_button_->setVisible(true);
       status_label_->setString("主机已离开");
@@ -611,10 +714,68 @@ void LobbyScene::update(float delta) {
       return_lobby_button_->setVisible(false);
       if (state == net::NetSession::LinkState::kConnected && host_gone_flag_) {
         host_gone_flag_ = false;
+        session.LogEvent("reconnected to host");
         status_label_->setString("已重新连接主机");
       }
     }
   }
+}
+
+// [C集成-09] C（刘建韬）：把本机 IP、端口、连接状态与最近日志写入可写目录的 cardquest_diag.txt。
+void LobbyScene::ExportDiagnostics() {
+  net::NetSession& session = net::NetSession::Get();
+  const net::NetSession::LinkState state = session.State();
+  const char* state_text = "停止";
+  switch (state) {
+    case net::NetSession::LinkState::kStopped: state_text = "停止"; break;
+    case net::NetSession::LinkState::kWaiting: state_text = "等待对手加入"; break;
+    case net::NetSession::LinkState::kConnecting: state_text = "正在连接/重连"; break;
+    case net::NetSession::LinkState::kConnected: state_text = "已连接"; break;
+    case net::NetSession::LinkState::kPeerOffline: state_text = "对手掉线"; break;
+    case net::NetSession::LinkState::kHostGone: state_text = "主机已离开"; break;
+  }
+
+  const std::time_t now = std::time(nullptr);
+  std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &now);
+#else
+  localtime_r(&now, &tm);
+#endif
+  char time_text[32] = {0};
+  std::strftime(time_text, sizeof(time_text), "%Y-%m-%d %H:%M:%S", &tm);
+
+  std::ostringstream out;
+  out << "CardQuest 联机诊断\n";
+  out << "导出时间: " << time_text << "\n";
+  out << "本机 IP: " << local_ip_ << "\n";
+  out << "角色: " << (hosting_ ? "主机" : (joined_ || connecting_ ? "客户端" : "未开始")) << "\n";
+  out << "主机监听端口: " << (hosting_ ? std::to_string(host_port_) : "-") << "\n";
+  out << "客户端目标: " << (pending_ip_.empty() ? ip_ : pending_ip_) << ":"
+      << (connecting_ ? pending_port_ : join_port_) << "\n";
+  out << "UDP 发现端口: 9529\n";
+  out << "房间名: " << room_name_ << "\n";
+  out << "连接状态: " << state_text
+      << " (started=" << (session.Started() ? 1 : 0)
+      << ", host_mode=" << (session.IsHost() ? 1 : 0)
+      << ", peer_online=" << (session.PeerOnline() ? 1 : 0)
+      << ", reconnect=" << session.ReconnectAttempts()
+      << ", latency_ms=" << session.LatencyMs() << ")\n";
+  out << "房间列表数量: " << room_infos_.size() << "\n";
+  out << "最近日志:\n" << session.RecentLog();
+
+  std::string dir = FileUtils::getInstance()->getWritablePath();
+  if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+  const std::string path = dir + "cardquest_diag.txt";
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  if (!file) {
+    status_label_->setString("诊断导出失败：无法写入 " + path);
+    return;
+  }
+  file << out.str();
+  file.close();
+  session.LogEvent("diagnostics exported: " + path);
+  status_label_->setString("诊断已导出：" + path);
 }
 
 void LobbyScene::Navigate(const SceneFactory& factory, const std::string& fallback) {
