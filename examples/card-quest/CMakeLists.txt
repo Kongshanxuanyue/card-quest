@@ -1,15 +1,20 @@
 # 由上层 Cocos2d-x 工程添加本目录。
 get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(classes "${root}/Classes")
+set(CARDQUEST_MODULE_REF "" CACHE STRING "联调时统一指定 A/B/C 的提交或分支，例如 origin/integration/base")
 
 # 按模块取同一提交的源码和头文件。独立分支使用构建目录中的快照，不改动工作区。
 function(resolve_module out folder branch entry)
-    if(EXISTS "${classes}/${folder}/${entry}")
+    if(NOT CARDQUEST_MODULE_REF AND EXISTS "${classes}/${folder}/${entry}")
         set(${out} "${classes}/${folder}" PARENT_SCOPE)
         return()
     endif()
     find_package(Git REQUIRED)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --verify "origin/feat/base-${branch}^{commit}"
+    set(ref "origin/feat/base-${branch}")
+    if(CARDQUEST_MODULE_REF)
+        set(ref "${CARDQUEST_MODULE_REF}")
+    endif()
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --verify "${ref}^{commit}"
         WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE rev OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/modules/${rev}")
