@@ -266,6 +266,68 @@ void CheckBattleRewards(core::Run& run, bool guest_picks) {
   }
 }
 
+// 种子 1 每层选下标 0。十五层版第三层进商店不消费，八层版连续战斗作对照。
+void CheckClientCoins() {
+  using namespace core;
+  auto& run = Run::Get();
+  run.NewCoopGame(CharacterId::kWarrior, 1);
+  run.SetCharacter(1, CharacterId::kPoisoner);
+  const bool quick = run.quick_mode();
+  for (int floor = 0; floor < 4; ++floor) {
+    const bool shop = !quick && floor == 2;
+    run.ChooseNode(0);
+    if (run.floor() != floor || run.chosen_node() != 0 || run.players().size() != 2 ||
+        run.current_node_type() != (shop ? room::kShop : NodeType::kBattle)) {
+      std::printf("FAIL client coins: check seed 1 route at floor %d\n", floor + 1);
+      ++failures;
+      return;
+    }
+    if (floor == 3) break;
+    if (shop) {
+      Check(run.LeaveShop(run.room_ticket()), "leave shop without buying");
+    } else {
+      run.EnsureReward();
+      run.TakeReward(-1, -1);
+    }
+  }
+
+  // 保存房主发出的三条真实消息。双方都跳过选牌，铜钱应只入账一次。
+  const auto before_map = run.SerializeMap();
+  const int before = run.players()[1].coins;
+  run.EnsureReward();
+  const int earned = run.players()[1].coins;
+  const auto reward = run.SerializeReward();
+  run.TakeReward(-1, -1);
+  const auto next_map = run.SerializeMap();
+  Check(before == kStartingCoins + (quick ? 3 : 2) * kBattleCoins, "guest starting balance");
+  Check(earned == before + kBattleCoins, "host payout for guest");
+  Check(run.floor() == 4 && run.players()[1].coins == earned, "host balance after skip");
+
+  // Run 是共享实例。清空房主状态后，按客机收到的顺序回放，包含同一条奖励重发。
+  run.Reset();
+  if (!run.ApplyMap(before_map) || run.players().size() != 2) {
+    Check(false, "client map before reward");
+    return;
+  }
+  const int start = run.players()[1].coins;
+  Check(run.ApplyReward(reward), "client receives reward");
+  const int first = run.players()[1].coins;
+  Check(run.ApplyReward(reward), "client receives repeated reward");
+  const int repeat = run.players()[1].coins;
+  if (!run.ApplyMap(next_map) || run.players().size() != 2) {
+    Check(false, "client map after reward");
+    return;
+  }
+  const int next = run.players()[1].coins;
+  std::printf("Seed 1, floor 4, guest coins (before / reward / resend / next map)\n"
+              "  Expected: %d / %d / %d / %d\n  Actual:   %d / %d / %d / %d\n",
+              before, earned, earned, earned, start, first, repeat, next);
+  Check(start == before, "client coins before reward");
+  Check(first == earned, "client reward coins differ from host");
+  Check(repeat == first, "resend changed client coins");
+  Check(next == earned && run.floor() == 4, "client balance on next map");
+}
+
 void CheckRun() {
   using namespace core;
   auto& run = Run::Get();
@@ -402,7 +464,17 @@ void CheckAssetsAndEnemies() {
 }
 }  // 匿名命名空间
 
-int main() {
+int main(int argc, char* argv[]) {
+  if (argc == 2 && std::string(argv[1]) == "--client-coins") {
+    CheckClientCoins();
+    if (failures) return 1;
+    std::puts("PASS client reward coins");
+    return 0;
+  }
+  if (argc != 1) {
+    std::puts("Usage: ContentCheck.exe [--client-coins]");
+    return 2;
+  }
   for (const auto& role : core::Characters()) CheckCards(role);
   Check(core::Relics().size() == 8, "relic catalog");
   CheckRelics();
