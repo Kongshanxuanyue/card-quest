@@ -25,7 +25,7 @@ int main() {
   CHECK(hero->strength() == 4 && hero->hp() == 39 && hero->block() == 6);
   CHECK(!b.EndTurn(0, nullptr) && enemy->vulnerable() == 2);
   CHECK(b.PlayCard(1, 0, nullptr));
-  CHECK(enemy->hp() == 66 && enemy->IntentText() == "攻击 6");
+  CHECK(enemy->hp() == 138 && enemy->IntentText() == "攻击 6");
   CHECK(b.EndTurn(1, nullptr) && enemy->vulnerable() == 1 && hero->hp() == 39);
   CHECK(b.PlayCard(0, 0, nullptr));
   CHECK(b.EndTurn(0, nullptr) && b.EndTurn(1, nullptr));
@@ -44,11 +44,15 @@ int main() {
   q = p;
   q.hp = 0;
   for (int id : {15, 18}) {
-    p.deck = {id};
+    // [C集成-10] C（刘建韬）：双人局敌人生命为 1.9 倍，毒药需要叠两次才能一回合击杀。
+    p.deck = {id, id};
     b.Setup({p, q}, "test_attacker", 7);
     b.Start();
     CHECK(b.PlayCard(0, 0, nullptr));
-    if (id == 15) CHECK(b.EndTurn(0, nullptr));
+    if (id == 15) {
+      CHECK(b.PlayCard(0, 0, nullptr));
+      CHECK(b.EndTurn(0, nullptr));
+    }
     CHECK(b.win() && b.GetPlayer(0)->hp() == 40 && b.GetPlayer(1)->hp() == 0);
     CHECK(!b.EndTurn(0, nullptr));
   }

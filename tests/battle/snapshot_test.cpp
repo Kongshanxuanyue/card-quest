@@ -8,7 +8,8 @@ int main() {
   host.name = "甲";
   host.deck = {10, 10, 10, 10, 10, 10};
   guest.name = "乙";
-  guest.deck = {1, 1, 1, 1, 1, 1};
+  // [C集成-10] C（刘建韬）：双人局敌人生命提升为 1.9 倍，客方改用高伤害牌一回合结束战斗。
+  guest.deck = {18, 18, 18, 18, 18, 18};
   guest.relics = {"herb_pouch"};
   core::Battle battle, copy;
   std::string error;

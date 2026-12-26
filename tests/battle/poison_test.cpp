@@ -87,7 +87,8 @@ int main() {
   battle.Start();
   CHECK(battle.PlayCard(0, 0, &error));
   CHECK(battle.EndTurn(0, &error));
-  CHECK(battle.GetEnemy()->poison() == 3 && battle.GetEnemy()->hp() == 30);
+  // [C集成-10] C（刘建韬）：双人局敌人生命为 1.9 倍，30 → 57，中毒结算后 54。
+  CHECK(battle.GetEnemy()->poison() == 3 && battle.GetEnemy()->hp() == 57);
   CHECK(battle.EndTurn(1, &error));
-  CHECK(battle.GetEnemy()->poison() == 2 && battle.GetEnemy()->hp() == 27);
+  CHECK(battle.GetEnemy()->poison() == 2 && battle.GetEnemy()->hp() == 54);
 }

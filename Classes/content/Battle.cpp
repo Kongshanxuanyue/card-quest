@@ -28,6 +28,16 @@ int AddAmount(int current, int extra) {
   return current + std::min(extra, std::numeric_limits<int>::max() - current);
 }
 
+// 只记录实际变化。联机时两人可能选同一个角色，靠席位区分。
+std::string Actor(const Player& player, std::size_t seat, std::size_t count) {
+  if (count == 1) return player.name();
+  return (seat == 0 ? "主方·" : "客方·") + player.name();
+}
+
+void AppendChange(std::string& text, const char* label, int value) {
+  if (value > 0) text += std::string("，") + label + std::to_string(value);
+}
+
 void ApplyDamage(int amount, int& block, int& hp) {
   const int absorbed = std::min(block, amount);
   block -= absorbed;
@@ -244,6 +254,15 @@ std::string Enemy::IntentText() const {
   return "待机";
 }
 
+std::string Enemy::IntentDisplay(int player_count) const {
+  // 只给界面补上攻击范围，联机快照仍用 IntentText() 的原格式。
+  const Intent* action = intent();
+  if (player_count == 2 && action && action->type == IntentType::kAttack) {
+    return "全体" + IntentText();
+  }
+  return IntentText();
+}
+
 void Enemy::TakeDamage(int amount) {
   ApplyDamage(amount, block_, hp_);
 }
@@ -277,11 +296,11 @@ void Enemy::TakeTurn(std::vector<Player>& players) {
   const int amount = IntentAmount();
   switch (action->type) {
     case IntentType::kAttack:
-      // 双人基础规则先攻击席位顺序中第一位存活的玩家。
+      // [C集成-10] C（刘建韬）：联机人数大于 1 时敌人攻击命中所有存活玩家，
+      // 与 README“敌人攻击同时命中所有存活玩家”的规则一致。
       for (Player& player : players) {
         if (player.hp() > 0) {
           player.TakeDamage(amount);
-          break;
         }
       }
       break;
@@ -306,11 +325,13 @@ struct Battle::Impl {
   int turn = 1;
 
   void RewardVictory() {
-    for (auto& player : players) {
+    for (std::size_t i = 0; i < players.size(); ++i) {
+      Player& player = players[i];
       const int before = player.hp();
       player.Heal(player.RelicValue(RelicTrigger::kBattleEnd, RelicEffect::kHealAfterBattle));
       if (player.hp() > before) {
-        log.push_back(player.name() + "战后恢复 " + std::to_string(player.hp() - before) + " 点生命");
+        log.push_back(Actor(player, i, players.size()) +
+                      "战后恢复 " + std::to_string(player.hp() - before) + " 点生命");
       }
     }
   }
@@ -398,7 +419,16 @@ void Battle::Start() {
   if (!impl_->enemy_id.empty()) {
     const EnemyDef& definition = core::GetEnemy(impl_->enemy_id);
     if (definition.id == impl_->enemy_id && definition.hp > 0) {
-      impl_->enemy = std::make_unique<Enemy>(definition);
+      // [C集成-10] C（刘建韬）：联机人数加成 1 + 0.9 × (人数 - 1)，双人即 1.9 倍，
+      // 单人保持原血量；四舍五入与原版 ScaleMaxHp 一致。
+      EnemyDef scaled = definition;
+      if (impl_->players.size() > 1) {
+        const float factor =
+            1.0f + 0.9f * static_cast<float>(impl_->players.size() - 1);
+        scaled.hp = std::max(1, static_cast<int>(
+            static_cast<float>(definition.hp) * factor + 0.5f));
+      }
+      impl_->enemy = std::make_unique<Enemy>(scaled);
       impl_->log.push_back("遭遇" + definition.name + "，战斗开始");
     }
   }
@@ -447,7 +477,14 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
     return Reject(error, "卡牌效果数据无效。");
   }
 
-  const int old_hp = impl_->enemy->hp();
+  Enemy& enemy = *impl_->enemy;
+  const int old_hp = enemy.hp();
+  const int old_shield = enemy.block();
+  const int old_poison = enemy.poison();
+  const int old_vulnerable = enemy.vulnerable();
+  const int old_block = player->block();
+  const int old_strength = player->strength();
+  const auto hand_size = player->hand().size();
   int poison_added = card.poison;
   if (poison_added > 0) {
     const int bonus = player->RelicValue(RelicTrigger::kCardPlayed, RelicEffect::kPoisonBonus);
@@ -460,7 +497,7 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
   }
   player->DiscardCard(index);
   player->SpendEnergy(card.cost);
-  Enemy& enemy = *impl_->enemy;
+  const int after_cost = player->energy();
   if (card.damage > 0) {
     int damage = card.damage;
     if (card.type == CardType::kAttack) {
@@ -484,10 +521,18 @@ bool Battle::PlayCard(int player_index, int hand_index, std::string* error) {
     enemy.vulnerable_ = AddAmount(enemy.vulnerable_, card.vulnerable);
     enemy.ReactToCard(card.type);
   }
-  std::string entry = player->name() + "使出「" + card.name + "」";
-  if (old_hp > impl_->enemy->hp()) {
-    entry += "，敌人失去 " + std::to_string(old_hp - impl_->enemy->hp()) + " 点生命";
-  }
+  std::string entry = Actor(*player, player_index, player_count()) + "使出「" + card.name + "」";
+  // 已打出的牌离开了手牌，所以计算实抽张数时加回这一张。
+  AppendChange(entry, "抽牌", static_cast<int>(player->hand().size() + 1 - hand_size));
+  AppendChange(entry, "护盾+", player->block() - old_block);
+  AppendChange(entry, "回能", player->energy() - after_cost);
+  AppendChange(entry, "力量+", player->strength() - old_strength);
+  if (card.retain_block) entry += "，留盾";
+  if (card.consume_poison) AppendChange(entry, "耗毒", old_poison);
+  AppendChange(entry, "敌挡", old_shield - enemy.block());
+  AppendChange(entry, "敌失血", old_hp - enemy.hp());
+  AppendChange(entry, "施毒", enemy.poison() - (card.consume_poison ? 0 : old_poison));
+  AppendChange(entry, "易伤+", enemy.vulnerable() - old_vulnerable);
   impl_->log.push_back(entry);
   if (win()) impl_->RewardVictory();
   return true;
@@ -498,8 +543,15 @@ bool Battle::EndTurn(int player_index, std::string* error) {
   if (!impl_->CanAct(player, error)) {
     return false;
   }
+  const int old_block = player->block();
+  const int old_strength = player->strength();
+  const int before_heal = player->hp();
   player->FinishTurn();
-  impl_->log.push_back(player->name() + "结束回合");
+  std::string entry = Actor(*player, player_index, player_count()) + "结束回合";
+  AppendChange(entry, "护盾+", player->block() - old_block);
+  AppendChange(entry, "力量+", player->strength() - old_strength);
+  AppendChange(entry, "回血", player->hp() - before_heal);
+  impl_->log.push_back(entry);
   for (const Player& teammate : impl_->players) {
     if (teammate.hp() > 0 && !teammate.ended()) {
       return true;
@@ -509,15 +561,33 @@ bool Battle::EndTurn(int player_index, std::string* error) {
   const int old_hp = impl_->enemy->hp();
   impl_->enemy->TickPoison();
   if (impl_->enemy->hp() < old_hp) {
-    impl_->log.push_back("中毒使敌人失去 " +
-                         std::to_string(old_hp - impl_->enemy->hp()) + " 点生命");
+    impl_->log.push_back("中毒使敌人失去 " + std::to_string(old_hp - impl_->enemy->hp()) +
+                         " 点生命，剩余 " + std::to_string(impl_->enemy->poison()) + " 层");
   }
   if (over()) {
     if (win()) impl_->RewardVictory();
     return true;
   }
-  impl_->log.push_back(impl_->enemy->name() + " · " + impl_->enemy->IntentText());
-  impl_->enemy->TakeTurn(impl_->players);
+  Enemy& enemy = *impl_->enemy;
+  impl_->log.push_back(enemy.name() + " · " + enemy.IntentDisplay(player_count()));
+  // 敌人行动后立即比较两人的实际损失。下一轮 BeginTurn 会清空未保留的护盾。
+  const bool attacks = enemy.intent() && enemy.intent()->type == IntentType::kAttack;
+  int hp[2] = {};
+  int shield[2] = {};
+  for (int i = 0; i < player_count(); ++i) {
+    hp[i] = GetPlayer(i)->hp();
+    shield[i] = GetPlayer(i)->block();
+  }
+  enemy.TakeTurn(impl_->players);
+  if (attacks) {
+    for (int i = 0; i < player_count(); ++i) {
+      if (hp[i] == 0) continue;
+      const Player& target = *GetPlayer(i);
+      impl_->log.push_back(Actor(target, i, player_count()) + " 格挡 " +
+                           std::to_string(shield[i] - target.block()) + "，失血 " +
+                           std::to_string(hp[i] - target.hp()));
+    }
+  }
   if (!over()) {
     ++impl_->turn;
     for (Player& survivor : impl_->players) {
@@ -688,7 +758,16 @@ std::string Battle::Serialize() const {
     data += kDrawLog + CardList(guest.DrawCards()) + "~";
     data += kDiscardLog + CardList(guest.DiscardCards()) + "~";
   }
-  for (const auto& entry : log()) data += PlainText(entry) + "~";
+  // 网络层的未完成行最多容纳 64 KiB。给牌堆和其他字段留出空间，
+  // 只同步最近的完整日志，主机仍可查看全场记录。
+  constexpr std::size_t kHistoryBytes = 16 * 1024;
+  std::size_t first = log().size();
+  std::size_t bytes = 0;
+  while (first > 0 && bytes + log()[first - 1].size() + 1 <= kHistoryBytes) {
+    --first;
+    bytes += log()[first].size() + 1;
+  }
+  for (std::size_t i = first; i < log().size(); ++i) data += PlainText(log()[i]) + "~";
   return data + "@R|" + to_string(over()) + "|" + to_string(win());
 }
 
@@ -746,6 +825,10 @@ bool Battle::ApplySnapshot(const std::string& snapshot) {
         !wire::Cards(next->log[1].substr(kDiscardLog.size()), guest.deck_.discard_pile_) ||
         !guest.HasPileDetails()) return false;
     next->log.erase(next->log.begin(), next->log.begin() + 2);
+  }
+  // 旧版可以不发摘要。新版只能在日志开头发一对，不能缺一条或重复发送。
+  for (const auto& entry : next->log) {
+    if (entry.find(kDrawLog) == 0 || entry.find(kDiscardLog) == 0) return false;
   }
   next->started = true;
   next->remote = true;

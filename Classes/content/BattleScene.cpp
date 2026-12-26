@@ -196,7 +196,8 @@ class BattleScene : public Scene {
     while (net::NetSession::Get().TakeIf("STATE ", &line)) {
       if (line.find("STATE ") == 0) {
         const int turn = battle_.turn();
-        const auto history_size = battle_.log().size();
+        // 长局中日志可能淘汰旧条目，条数相同也可能是队友的新动作。
+        const auto previous_log = battle_.log();
         const auto discarded = battle_.GetPlayer(1)->DiscardPileCount();
         const auto drawn = battle_.GetPlayer(1)->DrawPileCount();
         if (!battle_.ApplySnapshot(line.substr(6))) continue;
@@ -205,7 +206,7 @@ class BattleScene : public Scene {
         // 队友也可能刚刚出牌。只收到他的变化时，继续等自己的操作结果。
         const bool acted = turn != battle_.turn() || player.ended() || battle_.over() ||
                            player.DiscardPileCount() != discarded || player.DrawPileCount() != drawn;
-        if (!pending_ || acted || history_size == battle_.log().size()) {
+        if (!pending_ || acted || previous_log == battle_.log()) {
           error_ = pending_ && !acted ? "操作未生效，请检查出牌条件" : "";
           pending_ = false;
         }
@@ -226,7 +227,7 @@ class BattleScene : public Scene {
       if (refreshing_) return;
       show_relics_ = !show_relics_;
       offset_ = 0;
-      error_.clear();
+      if (!pending_) error_.clear();
       Refresh();
     }, 18);
 
@@ -341,7 +342,8 @@ class BattleScene : public Scene {
     const int count = static_cast<int>(hand.size());
     const int pages = (count + kCardsPerPage - 1) / kCardsPerPage;
     page_ = std::min(page_, std::max(0, pages - 1));
-    MakeButton(this, "结束回合", {833, 316}, [this] { Act(-1); }, 22);
+    MakeButton(this, pending_ ? "等待确认" : "结束回合", {833, 316},
+               [this] { Act(-1); }, 22)->setEnabled(!pending_);
     if (pages > 1) {
       auto paging = Node::create();
       addChild(paging);
@@ -357,7 +359,7 @@ class BattleScene : public Scene {
         Refresh();
       }, 17)->setEnabled(page_ + 1 < pages);
     }
-    if (count == 0) {
+    if (count == 0 && !pending_) {
       MakeLabel(this, "手牌已用完，请结束回合", 21, {480, 148}, kMuted);
     }
     const int first = page_ * kCardsPerPage;
@@ -373,7 +375,7 @@ class BattleScene : public Scene {
       const float x = (i - (visible - 1) / 2.f) * 239;
       const bool enough = GetCard(id).cost <= player.energy();
       uiutil::MakeBigCardButton(cards, id, {x, 0},
-          [this, index] { Act(index); }, enough, enough ? "" : "能量不足");
+          [this, index] { Act(index); }, enough && !pending_, enough ? "" : "能量不足");
     }
   }
 
@@ -414,7 +416,8 @@ class BattleScene : public Scene {
       MakeButton(this, "弃牌堆 " + to_string(player.DiscardPileCount()), {237, 316},
                  [this] { ShowPile(Pile::kDiscard); }, 17);
       MakeButton(this, "完整牌组", {385, 316}, [this] { ShowPile(Pile::kAll); }, 17);
-      MakeLabel(this, "敌人意图    " + enemy.IntentText(), 20, {812, 607}, kGold);
+      MakeLabel(this, "敌人意图    " + enemy.IntentDisplay(battle_.player_count()),
+                20, {812, 607}, kGold);
       if (player.ended() || player.hp() == 0) {
         MakeLabel(this, player.hp() == 0 ? "已阵亡，正在观战" : "等待队友结束回合",
                   22, {480, 180}, kMuted);

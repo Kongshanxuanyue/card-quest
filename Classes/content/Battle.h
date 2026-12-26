@@ -26,7 +26,7 @@ class Battle {
   ~Battle();
 
   // 必须最先调用；players 数量为 1 或 2。
-  // seed 决定洗牌与敌人意图，联机双端必须使用同一个种子。
+  // seed 用于洗牌。敌人依行动表和出牌反应决定意图，联机由主机结算。
   void Setup(const std::vector<PlayerSetup>& players, const std::string& enemy_id, unsigned seed);
 
   // 必须在 Setup 之后调用一次：抽初始手牌、触发战斗开始遗物、生成首个意图。
