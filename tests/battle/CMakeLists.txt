@@ -21,7 +21,8 @@ target_include_directories(battle_test_core PUBLIC "${content_dir}")
 
 foreach(name IN ITEMS
     setup opening_draw hand start reshuffle relic_start enemy_start
-    basic_combat card_draw poison effects snapshot piles)
+    basic_combat card_draw poison effects snapshot piles
+    replay rejected_actions turn_order)
   add_executable(${name}_test ${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE battle_test_core)
   add_test(NAME battle.${name} COMMAND ${name}_test)
