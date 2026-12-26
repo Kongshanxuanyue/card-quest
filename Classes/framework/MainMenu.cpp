@@ -196,6 +196,8 @@ void DecorateLobby(cocos2d::Scene* scene) {
     if (auto layer = dynamic_cast<LayerColor*>(child)) background = layer;
   }
   if (!background || background->getChildByName("lobby-panel")) return;
+  MenuItemLabel* back = nullptr;
+  MenuItemLabel* diagnostics = nullptr;
   for (auto child : scene->getChildren()) {
     if (auto box = dynamic_cast<ui::EditBox*>(child)) {
       box->setFontColor(Color3B(29, 47, 65));
@@ -210,9 +212,20 @@ void DecorateLobby(cocos2d::Scene* scene) {
     }
     if (auto menu = dynamic_cast<Menu*>(child)) {
       for (auto node : menu->getChildren()) {
-        if (auto item = dynamic_cast<MenuItemLabel*>(node)) StyleLobbyItem(item);
+        auto item = dynamic_cast<MenuItemLabel*>(node);
+        if (!item) continue;
+        StyleLobbyItem(item);
+        if (!item->getChildByName("panel")) continue;  // 跳过房间列表
+        const auto text = item->getString();
+        if (text == "返回主菜单") back = item;
+        if (text == "导出诊断") diagnostics = item;
       }
     }
+  }
+  // 与创建、加入两列对齐。旧版大厅只有返回按钮时仍保持居中。
+  if (back && diagnostics) {
+    back->setPositionX(405);
+    diagnostics->setPositionX(555);
   }
   PageGround(background);
   // 中间留给 C 的房间列表和两个原生输入框。
