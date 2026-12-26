@@ -4,6 +4,8 @@
 
 #include "Protocol.h"
 
+// [C] C（刘建韬）：客户端实现。所有阻塞/重试都放在工作线程，主线程只读原子状态与非阻塞队列。
+
 namespace net {
 
 NetClient::~NetClient() { Stop(); }
@@ -52,6 +54,7 @@ bool NetClient::ConnectOnce() {
   }
 
   if (!ok) {
+    // 失败时关闭半开 socket，避免每次重试泄漏一个句柄。
     std::lock_guard<std::mutex> lock(send_mutex_);
     if (socket_ != INVALID_SOCKET) {
       closesocket(socket_);
@@ -71,7 +74,7 @@ bool NetClient::ConnectOnce() {
 
 bool NetClient::Connect(const std::string& ip, int port) {
   if (!NetInit()) return false;
-  Stop();
+  Stop();  // 重复连接前先回收上一次的连接线程与套接字
   ip_ = ip;
   port_ = port;
 
@@ -100,6 +103,7 @@ bool NetClient::Connect(const std::string& ip, int port) {
 
 void NetClient::Run() {
   // 首次连接：失败就每秒重试，期间界面保持可操作。
+  // 重试等待切成 10 个 100ms 小片，Stop() 置位 running_ 后能尽快退出。
   while (running_.load() && !ConnectOnce()) {
     reconnect_attempts_.fetch_add(1);
     for (int i = 0; i < 10 && running_.load(); ++i) {
@@ -115,7 +119,7 @@ void NetClient::Run() {
     RecvLoop();
     if (!running_.load()) break;
 
-    // 断线后每 1 秒重连一次
+    // 断线后每 1 秒重连一次；重连成功才把尝试次数归零，供界面区分“连接中/已恢复”。
     connected_.store(false);
     {
       std::lock_guard<std::mutex> lock(send_mutex_);
@@ -175,6 +179,7 @@ bool NetClient::TakeLineIf(const std::string& prefix, std::string* line) {
 }
 
 void NetClient::Stop() {
+  // 先停线程标志并关闭套接字打断 recv/connect，再 join 线程并清空会话状态。
   running_.store(false);
   {
     std::lock_guard<std::mutex> lock(send_mutex_);

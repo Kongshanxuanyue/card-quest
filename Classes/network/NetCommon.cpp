@@ -3,6 +3,8 @@
 #include <chrono>
 #include <utility>
 
+// [C] C（刘建韬）：联机公共工具实现。Push 由接收线程调用，Poll/Peek/TakeIf 由主线程调用。
+
 namespace net {
 
 bool NetInit() {
@@ -32,6 +34,7 @@ std::vector<std::string> SplitString(const std::string& text, char delimiter) {
   return parts;
 }
 
+// 用 steady_clock 而不是系统时间：用户调整系统时间不会影响心跳超时判断。
 std::int64_t NowMillis() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -43,6 +46,7 @@ void LineBuffer::SetFilter(LineFilter filter) {
 }
 
 void LineBuffer::Push(const char* data, int size) {
+  // 加锁覆盖整段处理：半包拼接、切行、过滤和入队必须原子完成，主线程才能安全取行。
   std::lock_guard<std::mutex> lock(mutex_);
   buffer_.append(data, static_cast<size_t>(size));
 
@@ -57,6 +61,7 @@ void LineBuffer::Push(const char* data, int size) {
   while (position != std::string::npos) {
     std::string line = buffer_.substr(0, position);
     buffer_.erase(0, position + 1);
+    // 空行直接丢弃，不进入业务队列，避免场景把空消息当成有效指令。
     if (!line.empty()) {
       // 心跳等内部消息就地消费，避免进入业务队列后挡住正常消息。
       if (!filter_ || !filter_(line)) inbox_.push(line);

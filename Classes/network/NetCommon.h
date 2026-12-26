@@ -1,5 +1,12 @@
 #pragma once
 
+// ============================================================================
+// 主责：C（联机与平台）
+// 说明：联机公共工具：Winsock 初始化、字符串拆分、单调时钟、线程安全按行队列。
+//       接收线程只调用 LineBuffer::Push，主线程调用 Poll/Peek/TakeIf，
+//       队列与半包缓冲统一由 mutex_ 保护。
+// ============================================================================
+
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -43,9 +50,11 @@ using SocketLength = socklen_t;
 
 // 端口常量在 NetSession.h 的 kPort。
 
-// 启动网络库（Windows 下是 WSAStartup；进程内只执行一次）
+// 启动网络库（Windows 下是 WSAStartup；进程内只执行一次）。
+// 失败返回 false，由调用方提示网络初始化失败，不抛异常。
 bool NetInit();
 
+// 按分隔符拆分，保留首尾和中间的空字段（协议解析依赖字段下标，不能省略空字段）。
 std::vector<std::string> SplitString(const std::string& text, char delimiter);
 
 // 单调时钟毫秒数：不受系统时间调整影响，用于心跳计时。
@@ -67,7 +76,9 @@ class LineBuffer {
   void SetFilter(LineFilter filter);
 
  private:
+  // mutex_ 同时保护 buffer_、inbox_ 与 filter_，保证接收线程 Push 与主线程取消息互斥。
   std::mutex mutex_;
+  // inbox_ 存已切好的完整行；buffer_ 存尚未遇到换行符的半包。
   std::queue<std::string> inbox_;
   std::string buffer_;
   LineFilter filter_;

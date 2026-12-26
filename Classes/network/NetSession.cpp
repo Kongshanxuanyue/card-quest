@@ -9,6 +9,9 @@
 #include "NetCommon.h"
 #include "NetHost.h"
 
+// [C] C（刘建韬）：会话层实现。用 pimpl 隐藏 host/client 两种传输细节，
+// 对外只暴露连接状态、非阻塞取消息、心跳/重连补发和诊断日志。
+
 namespace net {
 namespace {
 
@@ -20,6 +23,7 @@ constexpr std::int64_t kHostGoneMs = 8000;
 // [C集成-09] C（刘建韬）：诊断日志只保留最近 80 条，避免无限增长。
 constexpr std::size_t kMaxDiagLines = 80;
 
+// 诊断日志只需要时分秒；localtime_s/localtime_r 的封装兼容 Windows 与 POSIX。
 std::string ClockText() {
   const std::time_t now = std::time(nullptr);
   std::tm tm{};
@@ -36,11 +40,13 @@ std::string ClockText() {
 }  // namespace
 
 struct NetSession::Impl {
+  // 同一时刻只会启用 host 或 client 之一，由 host_mode 区分。
   NetHost host;
   NetClient client;
   bool host_mode = false;
   bool started = false;
   bool host_port_in_use = false;
+  // 最近一次 SendState 的内容，主机接受新连接时补发，供客户端重连恢复当前画面。
   std::string last_state;
 
   // 心跳状态
@@ -51,6 +57,7 @@ struct NetSession::Impl {
   bool host_gone = false;
 
   // [C集成-09] C（刘建韬）：诊断用最近事件日志。
+  // 日志可能由主线程和网络线程写入，用互斥锁保护；deque 便于从队首淘汰旧记录。
   mutable std::mutex diag_mutex;
   std::deque<std::string> diag_lines;
 
@@ -188,6 +195,8 @@ bool NetSession::Started() const {
   return impl_->started;
 }
 
+// 状态判定顺序：未启动 -> 主机侧（有客户端/曾连接过/等待中）->
+// 客户端侧（已连接/超过 8 秒判主机离开/仍在连接或重连）。
 NetSession::LinkState NetSession::State() const {
   if (!impl_->started) return LinkState::kStopped;
   if (impl_->host_mode) {
@@ -224,6 +233,7 @@ void NetSession::SendState(const std::string& line) {
   Send(line);
 }
 
+// 每次取消息前先推进心跳和主机重连补发，即使当前场景没有消息可处理也能维持连接。
 bool NetSession::Poll(std::string* line) {
   if (!impl_->started) return false;
   impl_->Pump();
@@ -253,6 +263,7 @@ bool NetSession::TakeIf(const std::string& prefix, std::string* line) {
 void NetSession::Close() {
   // [C集成-09] C（刘建韬）：只有确实在运行时才记关闭日志，避免空关闭刷屏。
   if (impl_->started) LogEvent("Close");
+  // 主机与客户端都 Stop，避免上一次身份残留的线程或端口；再清空补发与重连状态。
   impl_->host.Stop();
   impl_->client.Stop();
   impl_->started = false;

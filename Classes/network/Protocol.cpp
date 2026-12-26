@@ -8,10 +8,13 @@
 
 #include "NetCommon.h"
 
+// [C] C（刘建韬）：协议层实现。消息表是文档与校验的共同依据；
+// 校验规则保持“宁可丢弃畸形消息，也不把异常数据交给业务层”的保守策略。
+
 namespace net {
 namespace {
 
-// 严格解析十进制整数：拒绝空串、多余字符和超大数值。
+// 严格解析十进制整数：拒绝空串、多余字符和超大数值，避免 atoi 把 "12abc" 当成 12。
 bool ParseInt(const std::string& text, int* value) {
   if (text.empty() || text.size() > 9) return false;
   size_t index = 0;
@@ -50,7 +53,8 @@ const std::vector<ProtocolMessage>& ProtocolMessages() {
        "主机广播战斗结果"},
       {"REWARD", "客户端→主机", "TCP 9527", "REWARD <奖励下标>", "奖励",
        "客户端选择奖励，-1 表示跳过"},
-      {"REWARD", "主机→客户端", "TCP 9527", "REWARD\\|<奖励数据>", "奖励", "主机广播奖励选项"},
+      {"REWARD", "主机→客户端", "TCP 9527", "REWARD\\|<奖励数据>", "奖励",
+       "主机广播奖励选项、牌组、血量与铜钱"},
       {"CARDQUEST_ROOM", "主机→局域网", "UDP 9529",
        "CARDQUEST_ROOM\\|<房间名>\\|<TCP端口>\\|<人数>\\|<上限>", "发现", "主机每秒广播房间信息"},
   };
@@ -77,6 +81,8 @@ std::string BuildProtocolMarkdown() {
   return out.str();
 }
 
+// 写出协议文档：先读旧文件比对，内容一致返回 false，避免每次启动都写盘；
+// 文件打不开或写入失败返回 false，由调用方决定是否提示，不抛异常。
 bool WriteProtocolMarkdown(const std::string& path) {
   const std::string content = BuildProtocolMarkdown();
   std::ifstream input(path, std::ios::binary);
@@ -92,6 +98,8 @@ bool WriteProtocolMarkdown(const std::string& path) {
   return output.good();
 }
 
+// 校验一条 TCP 消息：限制总长度，按消息族检查参数范围/载荷非空/字段段数；
+// 未知命令和畸形行一律返回 false，接收线程据此直接丢弃。
 bool ValidateMessage(const std::string& line) {
   constexpr size_t kMaxMessageBytes = 64 * 1024;
   if (line.empty() || line.size() > kMaxMessageBytes) return false;
