@@ -211,7 +211,9 @@ Scene* ClientMap(const string& line, const MenuFactory& menu) {
 Scene* ClientReward(const vector<string>& fields, int floor, const MenuFactory& menu) {
   vector<int> offers;
   vector<int> deck;
-  if (fields.size() != 9 || !wire::Cards(fields[2], offers) || offers.size() > 3 ||
+  // [C集成-11] C（刘建韬）：兼容末尾追加主/客铜钱的 11 段奖励行，字段位置保持不变。
+  if ((fields.size() != 9 && fields.size() != 11) ||
+      !wire::Cards(fields[2], offers) || offers.size() > 3 ||
       !wire::Cards(fields[6], deck)) return nullptr;
   auto scene = uiutil::CreateRewardScene(deck, offers, fields[4], [floor, menu](int choice) {
     net::RewardNet rewards;

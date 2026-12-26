@@ -32,6 +32,7 @@ void RewardNet::Poll() {
   if (!networked()) return;
 
   // [C集成-02] C（刘建韬）：只消费奖励阶段的消息，MAP/STATE 留给下一层地图。
+  // 队首不是本阶段前缀就 break，避免把后续场景的消息提前吃掉。
   std::string line;
   while (NetSession::Get().Peek(&line)) {
     if (mode_ == Mode::kHost) {

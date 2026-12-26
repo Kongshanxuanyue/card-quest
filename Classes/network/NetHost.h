@@ -1,5 +1,12 @@
 #pragma once
 
+// ============================================================================
+// 主责：C（联机与平台）
+// 说明：TCP 主机端：监听端口、接受单个客户端、接收线程按行入队、掉线后可重新 accept。
+//       线程模型：ThreadMain 负责 accept 与 RecvLoop；主线程只调用 SendLine/PollLine；
+//       send_mutex_ 保护 client_socket_ 的发送与关闭，Stop() 必须由主线程调用并 join。
+// ============================================================================
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -41,11 +48,14 @@ class NetHost {
   void ThreadMain();
   void RecvLoop();
 
+  // listen_socket_ 只在 Start/Stop 中由主线程操作；client_socket_ 由接收线程赋值、
+  // 发送与关闭时持 send_mutex_，避免心跳线程和主线程同时写同一个 socket。
   SOCKET listen_socket_ = INVALID_SOCKET;
   SOCKET client_socket_ = INVALID_SOCKET;
   std::thread thread_;
   LineBuffer inbox_;
   std::mutex send_mutex_;
+  // 跨线程可见的运行/连接标志与心跳时间戳；ConsumeNewConnection 用 exchange 消费一次性事件。
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
   std::atomic<bool> new_connection_{false};

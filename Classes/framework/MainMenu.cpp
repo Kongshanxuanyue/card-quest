@@ -43,8 +43,8 @@ Node* CharacterPanel(Scene* scene, const core::CharacterDef& role, const StartSo
              {294, 306}, {221, 327}, 22);
   MakeLeftLabel(pane, role.name, 43, 401, 466, kText);
   MakeLeftLabel(pane, "初始生命  " + std::to_string(role.max_hp), 16, 404, 418, kCyan);
-  const auto style = warden ? "压梁式留盾，卸甲锤施加易伤，再用连击追打。"
-                            : "叠毒后用催化追加伤害，萃毒针能施毒并回能。";
+  const auto style = warden ? "起手用架盾防守，再收集留盾、易伤和连击牌。"
+                            : "滴毒叠层，催化耗毒追击。萃毒针可返还能量。";
   MakeLeftLabel(pane, style, 18, 404, 378, kText, {470, 34});
   MakePanel(pane, {469, 1}, {638, 347}, kLine);
   DeckList(pane, role, 405, 315, 460);
@@ -63,7 +63,7 @@ Scene* CharacterSelect(const StartSolo& start) {
   MakePanel(scene, {960, 640}, {480, 320}, {8, 19, 30, 165});
   BackButton(scene, [] { Director::getInstance()->popScene(); });
   MakeLeftLabel(scene, "选择角色", 35, 96, 595, kText);
-  MakeLeftLabel(scene, "点击右上角切换角色。单人冒险默认十五层，可在地图切换八层快速模式。", 17, 48, 544, kMuted);
+  MakeLeftLabel(scene, "右上角切换角色。默认冒险共十五层，在地图切换到八层快速模式会重新开局。", 17, 48, 544, kMuted);
   auto warrior = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kWarrior), start);
   auto herbalist = CharacterPanel(scene, core::GetCharacter(core::CharacterId::kPoisoner), start);
   herbalist->setVisible(false);

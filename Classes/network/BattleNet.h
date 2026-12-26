@@ -1,5 +1,11 @@
 #pragma once
 
+// ============================================================================
+// 主责：C（联机与平台）
+// 说明：战斗阶段联机适配层。主机消费 PLAY/END 并广播 STATE/RESULT，
+//       客户端发送 PLAY/END 并接收 STATE/RESULT；每帧由 BattleScene 调用 Poll()。
+// ============================================================================
+
 #include <functional>
 #include <string>
 #include <utility>

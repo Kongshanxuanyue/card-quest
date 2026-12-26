@@ -612,6 +612,14 @@ std::string Run::SerializeReward() const {
       snapshot += std::to_string(impl_->players[seat].hp);
     }
   }
+  // [C集成-11] C（刘建韬）：把主机 RollLoot 后的铜钱随奖励一起下发，
+  // 客户端不再按层数公式猜余额，避免覆盖商店、事件和精英奖励的收支。
+  for (std::size_t seat = 0; seat < kSeatCount; ++seat) {
+    snapshot += '|';
+    if (seat < impl_->players.size()) {
+      snapshot += std::to_string(impl_->players[seat].coins);
+    }
+  }
   return snapshot;
 }
 
@@ -621,13 +629,16 @@ bool Run::ApplyReward(const std::string& line) {
   if (impl_->preview || (impl_->tower && !impl_->cooperative) || boss_floor()) return false;
   const auto fields = SplitFields(line, '|');
   const std::size_t seats = impl_->cooperative ? 2u : 1u;
-  if (fields.size() != 9 || fields[0] != "REWARD" || impl_->chapter_finished ||
-      impl_->players.size() != seats) {
+  // [C集成-11] C（刘建韬）：新格式在末尾追加主/客铜钱两个字段；仍兼容旧 9 段奖励行。
+  const bool with_coins = fields.size() == 11;
+  if ((fields.size() != 9 && !with_coins) || fields[0] != "REWARD" ||
+      impl_->chapter_finished || impl_->players.size() != seats) {
     return false;
   }
   // 单机也保留四个空客席字段，避免把错位或截断的双人消息当作单人奖励。
   if (seats == 1 && (!fields[2].empty() || !fields[4].empty() ||
-                     !fields[6].empty() || !fields[8].empty())) {
+                     !fields[6].empty() || !fields[8].empty() ||
+                     (with_coins && !fields[10].empty()))) {
     return false;
   }
 
@@ -655,8 +666,15 @@ bool Run::ApplyReward(const std::string& line) {
       pool.erase(it);
     }
 
-    // V1 只有普通战和终局首领，以已完成的普通战数恢复余额，重发不累加。
-    player.coins = kStartingCoins + (floor() + 1) * kBattleCoins;
+    // [C集成-11] C（刘建韬）：奖励行携带主机结算后的铜钱时直接采用；
+    // 旧 9 段格式没有铜钱字段，保留本地余额，不再按层数重算覆盖商店和事件收支。
+    if (with_coins) {
+      int coins = 0;
+      if (!ParseNumber(fields[9 + i], coins) || coins < 0) {
+        return false;
+      }
+      player.coins = coins;
+    }
     // 仅替换本轮追加的遗物，保留之前楼层获得的同名遗物。
     if (i < impl_->loot.size() && !impl_->loot[i].relic.empty()) {
       player.relics.pop_back();

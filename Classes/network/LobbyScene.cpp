@@ -24,6 +24,7 @@ USING_NS_CC;
 
 namespace {
 
+// 场景工厂由集成层在进入大厅前注入，大厅只保存 std::function，不直接 include 地图/主菜单场景。
 LobbyScene::SceneFactory g_main_menu;
 LobbyScene::SceneFactory g_map_host;
 LobbyScene::SceneFactory g_map_client;
@@ -231,6 +232,8 @@ void LobbyScene::SetRoomListVisible(bool visible) {
   }
 }
 
+// 把发现到的房间刷新到左侧固定槽位：过滤本机广播、最多显示 4 条，
+// 非 9527 端口在房间行后显示 “:端口”，与广播里的实际监听端口一致。
 void LobbyScene::RefreshRoomList() {
   if (room_list_title_ == nullptr) return;
 
@@ -302,6 +305,8 @@ void LobbyScene::CopyHostIp() {
   }
   EmptyClipboard();
   const size_t bytes = local_ip_.size() + 1;
+  // Win32 剪贴板所有权：SetClipboardData 成功后内存归系统管理，不能再 GlobalFree；
+  // 只有 GlobalLock 失败时才在这里释放，避免重复释放或泄漏。
   HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
   if (handle != nullptr) {
     void* data = GlobalLock(handle);
@@ -613,6 +618,7 @@ void LobbyScene::OnStartBattle() {
 void LobbyScene::update(float delta) {
   net::NetSession& session = net::NetSession::Get();
 
+  // update 按状态分四段推进：后台连接 -> 房间浏览/主机广播 -> 大厅消息 -> 主机离开提示。
   // [C集成-08] C（刘建韬）：异步连接期间每帧轮询结果，4 秒仍未连上就提示失败。
   if (connecting_) {
     connect_wait_ += delta;
@@ -764,6 +770,7 @@ void LobbyScene::ExportDiagnostics() {
   out << "房间列表数量: " << room_infos_.size() << "\n";
   out << "最近日志:\n" << session.RecentLog();
 
+  // 写到 Cocos 可写目录，路径同时回显在状态栏并追加到日志，方便联机排查时直接找到文件。
   std::string dir = FileUtils::getInstance()->getWritablePath();
   if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
   const std::string path = dir + "cardquest_diag.txt";

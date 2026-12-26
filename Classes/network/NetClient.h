@@ -1,5 +1,12 @@
 #pragma once
 
+// ============================================================================
+// 主责：C（联机与平台）
+// 说明：TCP 客户端：后台线程连接主机、断线后每秒重连、接收线程按行入队。
+//       Connect() 只启动线程并立即返回，连接结果由 IsConnected()/ReconnectAttempts() 轮询，
+//       避免连接失败的主机时阻塞界面线程。
+// ============================================================================
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -40,12 +47,14 @@ class NetClient {
   void Run();
   void RecvLoop();
 
+  // socket_ 在连接线程中创建/重连，在发送与关闭时持 send_mutex_ 保护。
   std::string ip_;
   int port_ = 0;
   SOCKET socket_ = INVALID_SOCKET;
   std::thread thread_;
   std::mutex send_mutex_;
   LineBuffer inbox_;
+  // 连接线程与主线程共享的状态用原子变量，保证界面轮询能立即看到最新值。
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
   std::atomic<int> reconnect_attempts_{0};

@@ -1,5 +1,12 @@
 #pragma once
 
+// ============================================================================
+// 主责：C（联机与平台）
+// 说明：联机大厅：局域网房间列表、房间名/IP 输入、创建/加入房间、选角/准备/开始、
+//       连接状态提示与诊断导出。主菜单和地图入口通过 SetNavigation 注入，
+//       C 不直接依赖 B/D 的场景类；连接/广播由 update() 每帧推进。
+// ============================================================================
+
 #include <array>
 #include <functional>
 #include <string>
@@ -72,12 +79,15 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
   // [C集成-09] C（刘建韬）：一键导出 IP、端口、连接状态与最近日志。
   void ExportDiagnostics();
 
+  // 大厅主状态：hosting_ 建房中、joined_ 已加入、connecting_ 后台连接中。
+  // 三者互斥，界面按钮显隐和消息处理都按这组状态分支。
   bool hosting_ = false;
   bool peer_ready_ = false;
   bool joined_ = false;
   // [C集成-08] C（刘建韬）：正在后台连接主机，界面不阻塞，超时或失败给出提示。
   bool connecting_ = false;
   float connect_wait_ = 0.0f;
+  // 异步连接目标；成功后在 FinishJoin 中显示，失败时用于日志与自动回退 9528。
   std::string pending_ip_;
   // [C集成-09] C（刘建韬）：实际监听端口、客户端目标端口与手动连接自动回退标记。
   int host_port_ = net::kPort;
@@ -102,7 +112,8 @@ class LobbyScene : public cocos2d::Scene, public cocos2d::ui::EditBoxDelegate {
   cocos2d::Label* name_caption_ = nullptr;
   cocos2d::Label* ip_caption_ = nullptr;
 
-  // 房间发现：主机广播，客户端浏览。
+  // 房间发现：主机广播，客户端浏览；room_buttons_/room_ips_/room_ports_ 固定 4 个槽位，
+  // 与 RefreshRoomList 的显示上限一致，避免房间很多时频繁创建销毁控件。
   net::RoomBroadcaster broadcaster_;
   net::RoomBrowser browser_;
   std::vector<net::RoomInfo> room_infos_;
