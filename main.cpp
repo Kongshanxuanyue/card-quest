@@ -13,6 +13,7 @@
 #include "content/Content.h"
 #include "framework/Gallery.h"
 #include "framework/GamePalette.h"
+#include "framework/MainMenu.h"
 #include "framework/RewardScene.h"
 #include "framework/SceneUtil.h"
 #include "framework/SceneUtilInternal.h"
@@ -27,28 +28,6 @@ namespace {
 using namespace cocos2d;
 using namespace palette;
 
-// [C集成-05] D（谢柯）贡献：大厅装饰。
-void StyleLobby(Scene* scene) {
-  LayerColor* background = nullptr;
-  for (auto child : scene->getChildren()) {
-    background = dynamic_cast<LayerColor*>(child);
-    if (background) break;
-  }
-  if (!background || background->getChildByName("lobby-panel")) return;
-  uiutil::PageGround(background);
-  uiutil::Surface(background, {552, 412}, {480, 305}, kPanel, 28, true)->setName("lobby-panel");
-  for (const auto& role : core::Characters()) {
-    const bool warrior = role.id == core::CharacterId::kWarrior;
-    const float x = warrior ? 105.f : 855.f;
-    uiutil::RoundedArt(background, warrior ? "ui/warden.jpg" : "ui/herbalist.jpg",
-                       {154, 204}, {x, 353}, 22);
-    uiutil::MakeTitle(background, role.name, 24, {x, 222}, kText);
-    uiutil::MakeLabel(background, warrior ? "护盾 · 连击" : "叠毒 · 引爆", 16, {x, 184}, kCyan);
-  }
-  uiutil::MakeLabel(scene, "同机可直接加入。局域网请先用退格键清空地址，再输入房主的 IPv4 地址。",
-                    16, {480, 62}, kMuted);
-}
-
 // [C集成-05] D（谢柯）贡献：地图和大厅的场景样式。
 void StyleScene(Scene* scene) {
   if (scene->getChildByName("hero-hud")) {
@@ -57,7 +36,8 @@ void StyleScene(Scene* scene) {
   }
   if (dynamic_cast<LobbyScene*>(scene)) {
     uiutil::ClearRewardChoice();
-    StyleLobby(scene);
+    // [C集成-12] C（刘建韬）：大厅统一使用 MainMenu.cpp 的 DecorateLobby，同步 D 的按钮居中修改。
+    DecorateLobby(scene);
     return;
   }
   for (auto root : scene->getChildren()) {
@@ -96,7 +76,8 @@ class CardQuestApp final : public Application {
     if (const auto* assets = std::getenv("CARDQUEST_RESOURCES"))
       FileUtils::getInstance()->addSearchPath(assets, true);
 #endif
-    auto view = GLViewImpl::createWithRect("CardQuest", {0, 0, 960, 640});
+    // [C集成-12] C（刘建韬）：同步 D 的窗口修改，允许调整大小和最大化。
+    auto view = GLViewImpl::createWithRect("CardQuest", {0, 0, 960, 640}, 1.0f, /*resizable=*/true);
     if (!view) return false;
     director->setOpenGLView(view);
     view->setDesignResolutionSize(960, 640, ResolutionPolicy::SHOW_ALL);
