@@ -8,7 +8,7 @@
 
 Codex 参与了战斗核心、战斗场景、单人流程、联机快照和独立测试的代码编写与调试。开发对话、对应源码与验证用例见 [A 模块 AI 协作记录](A%20-%20AI%20协作记录.md)。
 
-[模块结构](#模块结构) · [场景接入](#场景接入) · [战斗规则](#战斗规则) · [战斗界面](#战斗界面) · [双人同步](#双人同步) · [构建与测试](#构建与测试) · [维护说明](#维护说明)
+[模块结构](#模块结构) · [C++ 特性与设计选择](#c-特性与设计选择) · [场景接入](#场景接入) · [战斗规则](#战斗规则) · [功能扩展与交互设计](#功能扩展与交互设计) · [双人同步](#双人同步) · [构建与测试](#构建与测试) · [工程协作与加分项验证方法](#工程协作与加分项验证方法) · [维护说明](#维护说明)
 
 ## 模块结构
 
@@ -35,6 +35,18 @@ Codex 参与了战斗核心、战斗场景、单人流程、联机快照和独�
 | 内容与界面（D） | 提供角色、卡牌、遗物定义及界面资源                                          | 战斗场景使用通用组件展示手牌、敌人意图与战斗记录                             |
 
 跨模块数据类型定义在 [Types.h][types]。`PlayerSetup` 包含角色编号、名称、当前生命、生命上限、牌组和遗物。外部场景通过 [BattleScene.h][scene-h] 创建战斗，`Battle.h` 仅供模块内部使用。
+
+## C++ 特性与设计选择
+
+| 特性 | 使用位置 | 设计理由 |
+| --- | --- | --- |
+| STL 容器与算法 | [`BattleDeck::Draw`][deck] | `std::vector<int>` 按顺序保存卡牌编号，允许同一张牌出现多次。从尾部取牌无需移动其余元素。抽牌堆耗尽时用 `swap` 交换两堆，再用 `std::shuffle` 洗牌，省去逐张搬移。 |
+| 常量引用 | [`Player::hand()`][hand] | 手牌按钮按当前牌序绘制。返回 `const std::vector<int>&` 可以避免每次刷新都复制手牌，同时限制界面通过该引用修改牌序。 |
+| 智能指针 | [`Battle::ApplySnapshot`][apply] | 用 `std::unique_ptr<Impl>` 独占待校验的战斗状态。任一字段无效时，函数返回，临时对象自动释放。全部校验通过后才交换指针，客机始终显示一份完整的战况。 |
+| 继承与虚函数 | [`BattleScene::update`][update] | `BattleScene` 继承 `cocos2d::Scene`，用 `override` 重写逐帧回调。联机时由引擎调度消息处理和超时检查，玩家打开牌堆时仍能收到队友的操作结果。 |
+| Lambda 表达式 | [`BattleScene::DrawHand`][draw-hand] | 创建按钮时用 `[this, index]` 按值保存手牌下标。点击发生在循环结束后，每个按钮仍能定位到对应的手牌，即使同一页有两张相同的牌。 |
+
+[`Battle::PlayCard`][play] 先拒绝负下标，再用 `static_cast<std::size_t>` 将下标转换为与容器长度一致的类型。出牌触发抽牌时，手牌容器可能扩容。核心保留原下标，等新牌追加到末尾后再移除打出的牌，避免访问已经失效的迭代器。
 
 ## 场景接入
 
@@ -165,7 +177,22 @@ bool EndTurn(int player_index, std::string* error);
 
 首领“镜子”根据最近一张成功打出的牌调整意图。攻击牌将意图切换为攻击 6，技能牌将意图切换为获得 6 点护盾。双人模式以主机实际处理顺序为准，被拒绝的操作不改变意图。
 
-## 战斗界面
+## 功能扩展与交互设计
+
+### 遗物组合与出牌取舍
+
+整合版提供 8 种遗物。守钟人同时持有“腕绳”和“撑钟架”时，回合结束获得的护盾可以触发力量加成。下例比较最后 1 点能量的两种用法。
+
+守钟人当前护盾和力量均为 0。敌人没有护盾、易伤或中毒，剩余生命大于 6，意图为“攻击 6”。打出表中任一张牌后立即结束回合。
+
+| 出牌 | 敌人失血 | 受击前护盾 | 守钟人失血 | 下回合力量 |
+| --- | ---: | ---: | ---: | ---: |
+| 钟锤击 | 6 | 0 + 2 = 2 | 4 | 0 |
+| 撞钟步 | 4 | 3 + 2 = 5 | 1 | 1 |
+
+[回合结束时][finish-turn]，先加上“腕绳”的 2 点护盾，再检查“撑钟架”的 5 点门槛。“撞钟步”提供的 3 点护盾恰好补足差额。与“钟锤击”相比，守钟人本次少造成 2 点伤害，少失去 3 点生命，并获得 1 点力量，后续攻击每击的基础伤害增加 1 点。
+
+### 战斗界面
 
 战斗界面显示楼层、回合、敌人生命与意图、玩家生命、护盾、能量和遗物。双人模式额外标识各席位的行动状态。对于同一次攻击，`Enemy::IntentText()` 在快照中保留“攻击 6”，`Enemy::IntentDisplay(2)` 在界面显示“全体攻击 6”。
 
@@ -177,6 +204,8 @@ bool EndTurn(int player_index, std::string* error);
 | 战斗日志 | 每次显示最多 3 条记录，最新一条高亮。可逐条向前或向后查看                                                      |
 
 牌堆视图对卡牌副本排序，不显示实际抽取顺序。玩家结束个人回合或阵亡后，在战斗结束前仍可查看牌组。打开牌堆视图时，场景继续处理联机消息。
+
+双人战斗区分两种等待状态。客机提交操作后显示“等待主机确认”，暂时禁用出牌和结束回合，避免重复提交。主机确认该席位已结束且队友仍可行动时，手牌区显示“等待队友结束回合”。玩家可从界面判断当前操作是否已经生效。
 
 [`battle.combat_log`][log-test] 中的两名玩家均名为“甲”。日志通过席位前缀区分玩家，并在新回合清除护盾前记录实际格挡与失血。
 
@@ -249,7 +278,7 @@ R|over|win
 - 校验当前生命与生命上限、阵亡标记、手牌编号、敌人意图及胜负标记。
 - 双人快照要求双方回合号相同。已接收远端状态后，后续快照不得改变席位数。
 
-失败时返回 `false` 并保留上一份有效状态。成功时返回 `true`，新状态仅供客机显示。快照未保存实际抽牌顺序或随机数生成器状态，无法据此恢复一场可继续执行的战斗。
+失败时返回 `false` 并保留上一份有效状态。成功时返回 `true`，新状态仅供客机显示。
 
 ## 构建与测试
 
@@ -309,7 +338,37 @@ first seat=1, enemy HP 57 -> 53, poison 4 -> 3, hero HP=50, strength=1, guest HP
 | 双人章节  | 检查战斗快照，以种子 1 至 100 模拟选点与章节推进                | 100 组均完成 15 层流程，合计覆盖 6 类节点                |
 | 主程序   | Windows、MSVC、C++17、Cocos2d-x 4.0，Release 配置 | 生成 `CardQuest.exe`，链接器报告运行库冲突警告 `LNK4098` |
 
-章节模拟覆盖本地流程与接口，未验证两台实体设备之间的网络传输。`ContentCheck` 使用整合版正式资源，独立测试工程不包含该工具。
+## 工程协作与加分项验证方法
+
+### 跨模块接入记录
+
+以下提交来自 `feat/base-battle`。各模块通过[接口契约][contract]约定数据归属，A 模块负责战斗中的规则执行与界面反馈。
+
+| 日期 | 提交 | 接入与验证范围 |
+| --- | --- | --- |
+| 12 月 16 日 | [`c306ab5`][coop-rev] | 从 B 模块的 `Run` 读取各席位角色，战后写回生命。通过 C 模块的 `BattleNet` 接收操作，由主机结算并广播战况。 |
+| 12 月 19 日 | [`2438918`][effects-rev] | 按 D 模块提供的遗物定义匹配触发时机和效果，将力量、留盾及易伤写入战斗快照。 |
+| 12 月 23 日 | [`3fcccb1`][map-rev] | 适配 B 模块的地图节点协议，向 D 模块的奖励界面传递精英战奖励信息。单人开战失败时撤销选点，恢复地图操作。 |
+| 12 月 24 日至 26 日 | [`2f493ef`][test-rev]、[`b455a31`][checks-rev]、[`3d03416`][revision] | 建立 13 项独立测试，随后补充牌序复测、非法操作、双人回合顺序、攻击范围和战斗日志，共 18 项。 |
+
+### 加分项核查
+
+按[独立测试](#独立测试)完成构建后，在 `build/battle-tests` 目录执行以下命令，运行 6 项代表性用例。
+
+```sh
+ctest -C Release -V -R "^battle[.](turn_order|replay|rejected_actions|piles|intent_display|combat_log)$"
+```
+
+| 核查项 | 操作或用例 | 判定依据 |
+| --- | --- | --- |
+| 多遗物联动与双人结算 | [`battle.turn_order`][order-test] | 交换双方结束回合的顺序。两次主方均获得 1 点力量，敌人生命均从 57 降至 53，中毒从 4 层降至 3 层。 |
+| 牌堆查询与同步 | [`battle.replay`][replay-test]、`battle.piles` | 两局使用相同种子和操作，仅在其中一局查看牌堆。8 回合共 24 次快照比较均一致。收到缺少一条牌堆摘要或含重复摘要的快照时，客机保留原状态。 |
+| 非法操作 | `battle.rejected_actions` | 插入越界出牌、能量不足和重复结束回合等请求，检查拒绝原因，并与对照局比较当前状态和下一回合手牌。 |
+| 双人交互反馈 | `battle.intent_display`、[`battle.combat_log`][log-test] | 双人攻击意图显示“全体攻击 6”。两人同名时，日志仍按主方、客方分别记录格挡和失血。 |
+| 工程协作 | 在仓库根目录执行 `git show --stat 3fcccb1` | 对照上表检查地图入口和奖励接入涉及的文件，再按[版本验证记录](#版本验证记录)核对整合所用版本。 |
+
+**游戏内核查。** 使用守钟人的初始牌组进入首场单人战斗，打开“完整牌组”，应显示钟锤击 4 张、架盾 4 张、撞钟步 2 张。返回战斗并打出一张牌后，弃牌堆增加 1 张，完整牌组仍为 10 张。用完 3 点能量后，剩余的 1 费手牌显示“能量不足”并禁用。
+
 
 ## 维护说明
 
@@ -338,3 +397,12 @@ first seat=1, enemy HP 57 -> 53, poison 4 -> 3, hero HP=50, strength=1, guest HP
 [log-test]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/combat_log_test.cpp
 [order-test]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/turn_order_test.cpp
 [replay-test]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/replay_test.cpp
+[hand]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L108-L110
+[finish-turn]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L156-L167
+[update]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L180-L225
+[draw-hand]: https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L340-L380
+[coop-rev]: https://github.com/Kongshanxuanyue/card-quest/commit/c306ab536d2d784d86dda4a6b51f98f6bb272d23
+[effects-rev]: https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb
+[map-rev]: https://github.com/Kongshanxuanyue/card-quest/commit/3fcccb15069871404303e476e276488e8b11d8a7
+[test-rev]: https://github.com/Kongshanxuanyue/card-quest/commit/2f493ef992f45718491535098d76d03e3445442b
+[checks-rev]: https://github.com/Kongshanxuanyue/card-quest/commit/b455a31ed2cdd38d46945b320b0c3c8cf0443e0e
