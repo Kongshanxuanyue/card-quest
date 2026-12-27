@@ -22,14 +22,24 @@ int main() {
     CHECK(remote->DrawCards() == local->DrawCards());
     CHECK(remote->DiscardCards() == local->DiscardCards());
     CHECK(guest.log() == host.log() && host.Serialize() == data);
-    auto legacy = data;
-    // 去掉两条牌堆摘要，模拟旧版主机只发送张数的快照。
-    const auto start = legacy.find("客方抽牌堆编号 ");
+    const auto start = data.find("客方抽牌堆编号 ");
     CHECK(start != std::string::npos);
-    const auto first_end = legacy.find('~', start);
+    const auto first_end = data.find('~', start);
     CHECK(first_end != std::string::npos);
-    const auto end = legacy.find('~', first_end + 1);
+    const auto end = data.find('~', first_end + 1);
     CHECK(end != std::string::npos);
+    // 单独缺一条或重复发送摘要都应被拒绝，客户端保留原状态。
+    auto missing_draw = data;
+    missing_draw.erase(start, first_end + 1 - start);
+    CHECK(!guest.ApplySnapshot(missing_draw) && guest.Serialize() == data);
+    auto missing_discard = data;
+    missing_discard.erase(first_end + 1, end - first_end);
+    CHECK(!guest.ApplySnapshot(missing_discard) && guest.Serialize() == data);
+    auto duplicate = data;
+    duplicate.insert(start, data.substr(start, end + 1 - start));
+    CHECK(!guest.ApplySnapshot(duplicate) && guest.Serialize() == data);
+    // 去掉两条牌堆摘要，模拟旧版主机只发送张数的快照。
+    auto legacy = data;
     legacy.erase(start, end + 1 - start);
     CHECK(guest.ApplySnapshot(legacy));
     CHECK(!guest.GetPlayer(1)->HasPileDetails());

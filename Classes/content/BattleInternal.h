@@ -76,6 +76,7 @@ class Enemy {
   // 敌人没有配置行动时返回 nullptr。
   const Intent* intent() const;
   std::string IntentText() const;
+  std::string IntentDisplay(int player_count) const;
   void TakeDamage(int amount);
   void AddPoison(int amount);
   int ConsumePoison();

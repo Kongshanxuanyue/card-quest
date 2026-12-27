@@ -39,10 +39,9 @@ int main() {
     CHECK(battle.turn() == 2 && enemy.hp() == initial_hp - 4);
     CHECK(enemy.poison() == 3);
     CHECK(hero.hp() == host.hp && hero.block() == 0 && hero.strength() == 1);
-    // 队长集成版同时改了双人血量和攻击目标。两条规则应当成对出现。
     const int guest_hp = battle.GetPlayer(1)->hp();
-    CHECK((initial_hp == 57 && guest_hp == guest.hp - 6) ||
-          (initial_hp == 30 && guest_hp == guest.hp));
+    CHECK(initial_hp == 57 && enemy.hp() == 53);
+    CHECK(guest_hp == guest.hp - 6);
     CHECK(client.ApplySnapshot(battle.Serialize()));
     CHECK(client.Serialize() == battle.Serialize());
     std::cout << "first seat=" << first << ", enemy HP " << initial_hp
