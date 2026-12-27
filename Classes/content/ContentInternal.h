@@ -8,7 +8,7 @@
 namespace core {
 struct CardDef;
 
-// 图鉴与战斗共用同一份卡表，冒险通过起始牌组、RewardCardIds 和 Relics 发放内容。
+// 商店、事件、图鉴和战斗都用卡表里的效果生成说明。
 std::vector<int> CharacterCardIds(CharacterId role);
 bool IsPlayableCard(int id);
 const CardDef* FindShopCard(const std::string& title);

@@ -67,7 +67,7 @@ void ShowOffers(Node* page, const std::vector<int>& deck, const std::vector<int>
 
 void ShowChoice(Node* parent, const RewardChoice& reward, int index) {
   std::string text = "已跳过选牌";
-  if (index != kSkip) text = "已加入「" + core::GetCard(reward.offers[index]).name + "」";
+  if (index != kSkip) text = "已选择「" + core::GetCard(reward.offers[index]).name + "」";
   MakeTitle(parent, text, 32, {480, 362}, kText);
   const auto& gift = core::GetRelic(reward.relic);
   if (!gift.id.empty()) MakeLabel(parent, "所得遗物  ·  " + gift.name, 20, {480, 304}, kCyan);
@@ -164,7 +164,7 @@ cocos2d::Scene* CreateRewardScene(const std::vector<int>& deck, const std::vecto
     });
   }
   MakePanelButton(page, "查看现有牌组", {813, 578}, 214, kPanel, [deck] {
-    Director::getInstance()->pushScene(CreateDeckScene(deck, "正在选奖励 · 返回后点击一张卡面即可加入牌组"));
+    Director::getInstance()->pushScene(CreateDeckScene(deck, "正在选奖励 · 返回后点击卡面选牌或跳过"));
   });
   ShowOffers(page, deck, offers, submit);
   // 只有卡牌奖励时不留空面板。

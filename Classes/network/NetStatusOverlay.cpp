@@ -37,6 +37,8 @@ void NetStatusOverlay::Show(const std::string& text) {
   panel_->setVisible(true);
 }
 
+// 状态提示层只读 NetSession，不参与业务；每帧根据 LinkState 切换文案，
+// 并用 connected_timer_ 让“已重新连接”短暂显示后自动隐藏。
 void NetStatusOverlay::update(float delta) {
   net::NetSession& session = net::NetSession::Get();
   const net::NetSession::LinkState state = session.State();
@@ -77,7 +79,7 @@ void NetStatusOverlay::update(float delta) {
     }
   }
 
-  // 延迟指示：只在连接正常且已测到 RTT 时显示。
+  // 延迟指示：只在连接正常且已测到 RTT 时显示；80ms 以下绿色、160ms 以下黄色、其余红色。
   const int latency = session.LatencyMs();
   if (latency > 0 && state == net::NetSession::LinkState::kConnected) {
     latency_label_->setString("延迟 " + std::to_string(latency) + "ms");

@@ -4,10 +4,14 @@
 
 #include "Protocol.h"
 
+// [C] C（刘建韬）：主机端实现。线程与 socket 生命周期都收敛在 Start/Stop 和析构中，
+// 析构自动调用 Stop()，避免上层忘记关闭导致线程泄漏或端口未释放。
+
 namespace net {
 
 NetHost::~NetHost() { Stop(); }
 
+// 启动监听：失败返回 false，并用 port_in_use_ 区分端口占用与其他错误。
 bool NetHost::Start(int port) {
   if (!NetInit()) return false;
   port_in_use_ = false;
@@ -68,6 +72,7 @@ bool NetHost::Start(int port) {
 }
 
 void NetHost::ThreadMain() {
+  // 一次只服务一个客户端：RecvLoop 退出后关闭旧连接，再回到 accept 等待对手重连。
   while (running_.load()) {
     sockaddr_in client_address{};
     SocketLength length = sizeof(client_address);
@@ -111,6 +116,8 @@ void NetHost::RecvLoop() {
 }
 
 void NetHost::SendLine(const std::string& line) {
+  // 心跳与业务消息共用同一个 socket，发送前必须持锁串行化；
+  // send 失败不在发送路径处理，掉线由心跳超时和 RecvLoop 退出共同发现。
   std::lock_guard<std::mutex> lock(send_mutex_);
   if (client_socket_ == INVALID_SOCKET) return;
   if (line == "PING") ping_sent_ms_.store(NowMillis());  // 记录发出时刻，用于算 RTT
@@ -137,6 +144,8 @@ bool NetHost::TakeLineIf(const std::string& prefix, std::string* line) {
 }
 
 void NetHost::Stop() {
+  // 先置 running_ 为 false，再 shutdown/close 套接字打断 accept 与 recv，
+  // 最后 join 接收线程；顺序反过来会让线程卡在阻塞调用上无法退出。
   running_.store(false);
   {
     std::lock_guard<std::mutex> lock(send_mutex_);

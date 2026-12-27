@@ -9,6 +9,7 @@
 
 #include "network/MapNet.h"
 #include "network/NetSession.h"
+#include "network/RoomLeaveWait.h"
 
 namespace core {
 namespace {
@@ -54,25 +55,17 @@ class NetworkMapScene final : public MapSceneBase {
 
   void update(float delta) override {
     if (network_.mode() == net::MapNet::Mode::kHost) {
-      // [C集成-07] C（刘建韬）：主机等客户端房间结算完，再广播下一层地图。
+      // [C集成-11] C（刘建韬）：房间节点（商店、事件、休息）走同一套离开流程。
+      // 客户端在线时可能仍在房间内操作，主机必须等它发 ROOM_STATE 再广播下一层 MAP；
+      // 只有对手掉线后才用 4 秒兜底，避免主机先离开就按旧状态推进。
       std::string line;
       while (net::NetSession::Get().TakeIf("ROOM_STATE|", &line)) {
-        const bool ok = Run::Get().ApplyPlayerState(line);
-        if (ok) room_state_ready_ = true;
-        if (waiting_room_state_ && room_state_ready_) {
-          room_state_ready_ = false;
-          waiting_room_state_ = false;
-          network_.BroadcastMap(Run::Get().SerializeMap());
-        }
+        if (!Run::Get().ApplyPlayerState(line)) continue;
+        room_leave_wait_.Finish();
+        network_.BroadcastMap(Run::Get().SerializeMap());
       }
-      // 客户端房间异常时不要永久卡住，超时后按主机状态继续。
-      if (waiting_room_state_) {
-        room_wait_ += delta;
-        if (room_wait_ >= 4.0f) {
-          waiting_room_state_ = false;
-          room_state_ready_ = false;
-          network_.BroadcastMap(Run::Get().SerializeMap());
-        }
+      if (room_leave_wait_.Tick(delta, net::NetSession::Get().PeerOnline())) {
+        network_.BroadcastMap(Run::Get().SerializeMap());
       }
     }
     network_.Poll();
@@ -80,18 +73,14 @@ class NetworkMapScene final : public MapSceneBase {
 
  private:
   // [C集成-07] C（刘建韬）：房间双方各自结算，主机收齐客户端状态后再同步地图。
+  // [C集成-11] C（刘建韬）：客户端离店时先发 ROOM_STATE 再恢复地图 update；主机离店只开始等待，
+  // 不再因为上一轮残留的 room_state_ready_ 标志立即广播旧状态。
   void OnRoomClosed() override {
     if (network_.mode() == net::MapNet::Mode::kClient) {
       const std::string state = Run::Get().SerializePlayerState(1);
       net::NetSession::Get().Send(state);
     } else {
-      waiting_room_state_ = true;
-      room_wait_ = 0.0f;
-      if (room_state_ready_) {
-        room_state_ready_ = false;
-        waiting_room_state_ = false;
-        network_.BroadcastMap(Run::Get().SerializeMap());
-      }
+      room_leave_wait_.Begin();
     }
     host_vote_ = client_vote_ = -1;
     resolved_ = false;
@@ -165,9 +154,7 @@ class NetworkMapScene final : public MapSceneBase {
   int host_vote_ = -1;
   int client_vote_ = -1;
   bool resolved_ = false;
-  bool waiting_room_state_ = false;
-  bool room_state_ready_ = false;
-  float room_wait_ = 0.0f;
+  net::RoomLeaveWait room_leave_wait_;
 };
 
 }  // namespace

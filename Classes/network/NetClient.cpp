@@ -4,6 +4,8 @@
 
 #include "Protocol.h"
 
+// [C] C（刘建韬）：客户端实现。所有阻塞/重试都放在工作线程，主线程只读原子状态与非阻塞队列。
+
 namespace net {
 
 NetClient::~NetClient() { Stop(); }
@@ -20,11 +22,50 @@ bool NetClient::ConnectOnce() {
     socket_ = INVALID_SOCKET;
     return false;
   }
-  if (connect(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR) {
-    closesocket(socket_);
-    socket_ = INVALID_SOCKET;
+
+  // [C集成-08] C（刘建韬）：非阻塞 connect + 2 秒超时并分片等待，
+  // 连接不上的主机时不会长时间卡住工作线程，Stop() 也能在 50ms 内退出。
+  u_long nonblocking = 1;
+  ioctlsocket(socket_, FIONBIO, &nonblocking);
+
+  bool ok = false;
+  if (connect(socket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+    ok = true;
+  } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+    constexpr int kSliceMs = 50;
+    constexpr int kTimeoutMs = 2000;
+    int waited = 0;
+    while (running_.load() && waited < kTimeoutMs) {
+      fd_set write_set;
+      FD_ZERO(&write_set);
+      FD_SET(socket_, &write_set);
+      timeval timeout{0, kSliceMs * 1000};
+      const int ready = select(static_cast<int>(socket_) + 1, nullptr, &write_set, nullptr, &timeout);
+      if (ready > 0) {
+        int error = 0;
+        int length = sizeof(error);
+        ok = getsockopt(socket_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 &&
+             error == 0;
+        break;
+      }
+      if (ready == SOCKET_ERROR) break;
+      waited += kSliceMs;
+    }
+  }
+
+  if (!ok) {
+    // 失败时关闭半开 socket，避免每次重试泄漏一个句柄。
+    std::lock_guard<std::mutex> lock(send_mutex_);
+    if (socket_ != INVALID_SOCKET) {
+      closesocket(socket_);
+      socket_ = INVALID_SOCKET;
+    }
     return false;
   }
+
+  // 收包循环用阻塞 socket，连接成功后恢复默认模式。
+  u_long blocking = 0;
+  ioctlsocket(socket_, FIONBIO, &blocking);
   last_rx_ms_.store(NowMillis());
   ping_sent_ms_.store(0);
   rtt_ms_.store(0);  // 新连接重新测延迟
@@ -33,7 +74,7 @@ bool NetClient::ConnectOnce() {
 
 bool NetClient::Connect(const std::string& ip, int port) {
   if (!NetInit()) return false;
-  Stop();
+  Stop();  // 重复连接前先回收上一次的连接线程与套接字
   ip_ = ip;
   port_ = port;
 
@@ -51,24 +92,34 @@ bool NetClient::Connect(const std::string& ip, int port) {
     return !ValidateMessage(line);
   });
 
+  // [C集成-08] C（刘建韬）：首次连接也放到工作线程，Join 立即返回，
+  // 界面用 NetSession::State() 轮询“连接中 / 已连接 / 主机已离开”。
   running_.store(true);
-  if (!ConnectOnce()) {
-    running_.store(false);
-    return false;
-  }
-  connected_.store(true);
   reconnect_attempts_.store(0);
-  last_rx_ms_.store(NowMillis());
+  connected_.store(false);
   thread_ = std::thread(&NetClient::Run, this);
   return true;
 }
 
 void NetClient::Run() {
+  // 首次连接：失败就每秒重试，期间界面保持可操作。
+  // 重试等待切成 10 个 100ms 小片，Stop() 置位 running_ 后能尽快退出。
+  while (running_.load() && !ConnectOnce()) {
+    reconnect_attempts_.fetch_add(1);
+    for (int i = 0; i < 10 && running_.load(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+  if (!running_.load()) return;
+  connected_.store(true);
+  reconnect_attempts_.store(0);
+  last_rx_ms_.store(NowMillis());
+
   while (running_.load()) {
     RecvLoop();
     if (!running_.load()) break;
 
-    // 断线后每 1 秒重连一次
+    // 断线后每 1 秒重连一次；重连成功才把尝试次数归零，供界面区分“连接中/已恢复”。
     connected_.store(false);
     {
       std::lock_guard<std::mutex> lock(send_mutex_);
@@ -128,6 +179,7 @@ bool NetClient::TakeLineIf(const std::string& prefix, std::string* line) {
 }
 
 void NetClient::Stop() {
+  // 先停线程标志并关闭套接字打断 recv/connect，再 join 线程并清空会话状态。
   running_.store(false);
   {
     std::lock_guard<std::mutex> lock(send_mutex_);

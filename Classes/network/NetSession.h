@@ -14,6 +14,8 @@ namespace net {
 
 // 联机端口属于协议常量，客户端与主机共用
 constexpr int kPort = 9527;
+// [C集成-09] C（刘建韬）：9527 被占用时的备用端口，实际端口会写入发现广播。
+constexpr int kAltPort = 9528;
 
 // 全局网络会话：同一进程只会有一种身份（主机或客户端）
 class NetSession {
@@ -23,7 +25,9 @@ class NetSession {
 
   // ---- C 内部：只有大厅用 ----
 
+  // 启动主机监听；失败返回 false，可用 LastStartPortInUse() 区分端口占用与其他错误。
   bool StartHost(int port);
+  // 启动客户端后台连接；返回 true 只表示已开始尝试，结果由 State() 轮询。
   bool Join(const std::string& ip, int port);
   bool PeerOnline() const;
   // 上次 StartHost 是否因端口被占用而失败，供大厅给出具体提示。
@@ -31,6 +35,7 @@ class NetSession {
 
   // ---- 跨模块：A/B/C/D 都会用 ----
 
+  // 关闭当前连接并清空会话状态；可重复调用，只有确实在运行时才记诊断日志。
   void Close();
 
   bool IsHost() const;
@@ -62,6 +67,10 @@ class NetSession {
   // [C集成-01] C（刘建韬）：按前缀查看/取消息，避免场景切换时适配层吞掉下一条消息。
   bool Peek(std::string* line);
   bool TakeIf(const std::string& prefix, std::string* line);
+
+  // [C集成-09] C（刘建韬）：最近关键事件日志，供大厅“导出诊断”使用。
+  void LogEvent(const std::string& text);
+  std::string RecentLog() const;
 
  private:
   NetSession();

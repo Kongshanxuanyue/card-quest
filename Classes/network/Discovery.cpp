@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 
+// [C] C（刘建韬）：房间发现实现。广播是“尽力而为”，发送失败不报错；
+// 客户端用 TTL 过滤过期房间，避免主机退出后列表长期残留。
+
 namespace net {
 namespace {
 
@@ -16,6 +19,8 @@ constexpr int kMaxPlayers = 2;
 
 }  // namespace
 
+// 取本机局域网 IPv4：跳过 127.x 回环地址；任何一步失败都退回 127.0.0.1，
+// 保证界面至少有可显示的地址，不会返回空串。
 std::string GetLocalIPv4() {
   char hostname[256] = {0};
   if (gethostname(hostname, sizeof(hostname)) != 0) return "127.0.0.1";
@@ -49,6 +54,7 @@ bool RoomBroadcaster::Start(const std::string& name, int tcp_port, int discovery
   socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (socket_ == INVALID_SOCKET) return false;
 
+  // 允许向 255.255.255.255 发送广播；部分网络环境会拒绝，后续 sendto 失败按静默降级处理。
   int broadcast = 1;
   setsockopt(socket_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&broadcast),
              sizeof(broadcast));
@@ -60,6 +66,7 @@ bool RoomBroadcaster::Start(const std::string& name, int tcp_port, int discovery
   return true;
 }
 
+// 广播一行房间信息；tcp_port_ 是实际监听端口（9527 或备用 9528），不是 UDP 发现端口。
 void RoomBroadcaster::Broadcast() {
   if (socket_ == INVALID_SOCKET) return;
 
@@ -112,7 +119,7 @@ bool RoomBrowser::Start(int discovery_port) {
 }
 
 void RoomBrowser::Poll(float delta, std::vector<RoomInfo>* rooms) {
-  // 非阻塞读取：有数据就一次取空，没有就立即返回，不阻塞主线程。
+  // 非阻塞读取：select 超时为 0，有数据就一次取空，没有就立即返回，不阻塞主线程。
   while (socket_ != INVALID_SOCKET) {
     fd_set read_set;
     FD_ZERO(&read_set);
@@ -148,6 +155,7 @@ void RoomBrowser::Poll(float delta, std::vector<RoomInfo>* rooms) {
     info.max_players = std::atoi(parts[4].c_str());
     info.ttl = kRoomTtl;
 
+    // 按 IP + 端口去重：同一主机的多次广播只刷新已有条目，避免列表重复。
     bool updated = false;
     for (RoomInfo& room : rooms_) {
       if (room.ip == info.ip && room.port == info.port) {
@@ -161,6 +169,7 @@ void RoomBrowser::Poll(float delta, std::vector<RoomInfo>* rooms) {
 
   // 每帧衰减 ttl，过期房间自动消失。
   for (RoomInfo& room : rooms_) room.ttl -= delta;
+  // erase-remove 惯用法：先 remove_if 把过期条目移到尾部，再一次性删除。
   rooms_.erase(std::remove_if(rooms_.begin(), rooms_.end(),
                               [](const RoomInfo& room) { return room.ttl <= 0.0f; }),
                rooms_.end());
@@ -169,6 +178,7 @@ void RoomBrowser::Poll(float delta, std::vector<RoomInfo>* rooms) {
 }
 
 void RoomBrowser::Stop() {
+  // 关闭监听 socket 并清空房间表，避免下一次 Start 复用旧房间或泄漏句柄。
   if (socket_ != INVALID_SOCKET) {
     closesocket(socket_);
     socket_ = INVALID_SOCKET;

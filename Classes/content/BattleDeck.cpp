@@ -4,6 +4,18 @@
 
 namespace core {
 
+std::vector<int> BattleDeck::DrawCards() const {
+  auto cards = draw_pile_;
+  std::sort(cards.begin(), cards.end());
+  return cards;
+}
+
+std::vector<int> BattleDeck::DiscardCards() const {
+  auto cards = discard_pile_;
+  std::sort(cards.begin(), cards.end());
+  return cards;
+}
+
 BattleDeck::BattleDeck(const std::vector<int>& cards, unsigned seed)
     : draw_pile_(cards), random_(seed) {
   std::shuffle(draw_pile_.begin(), draw_pile_.end(), random_);

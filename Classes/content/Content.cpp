@@ -145,7 +145,7 @@ bool IsPlayableCard(int id) {
   return GetCard(id).id > 0;
 }
 
-// 货架显示牌名，事件页附带费用，确认页用「」标出牌名。完整匹配可区分催化和烈性催化。
+// B 的房间界面传给 D 的是标题。完整匹配牌名，避免把烈性催化认成催化。
 const CardDef* FindShopCard(const std::string& title) {
   for (const auto& entry : Entries()) {
     const auto& name = entry.card.name;
@@ -197,7 +197,7 @@ std::string RewardDirectionText(int id) {
   if (card.hits > 1) return "连击 ×" + std::to_string(card.hits);
   if (card.block && card.draw) return "加盾抽牌";
   if (card.damage && card.block) return "攻防";
-  if (card.consume_poison) return "引爆";
+  if (card.consume_poison) return "催化";
   if (card.poison && card.draw) return "施毒抽牌";
   if (card.poison && card.block) return "施毒加盾";
   if (card.poison && card.damage) return "攻击施毒";
@@ -249,22 +249,22 @@ std::string CharacterName(CharacterId id) {
 std::string CardEffectText(const CardDef& card) {
   if (!FindEntry(card.id)) return "卡牌数据不可用";
   std::string text;
+  if (card.draw > 0) text += "抽 " + std::to_string(card.draw) + " 张牌。";
   if (card.damage > 0) {
     const auto damage = std::to_string(card.damage);
-    if (card.hits > 1) text = "连击 " + std::to_string(card.hits) + " 次，每击 " + damage + " 点。";
-    else text = "造成 " + damage + " 点伤害。";
+    if (card.hits > 1) text += "连击 " + std::to_string(card.hits) + " 次，每击 " + damage + " 点。";
+    else text += "造成 " + damage + " 点伤害。";
   }
   if (card.block > 0) text += "获得 " + std::to_string(card.block) + " 点护盾。";
-  if (card.poison > 0) text += "施加 " + std::to_string(card.poison) + " 层中毒。";
-  if (card.draw > 0) text += "抽 " + std::to_string(card.draw) + " 张牌。";
   if (card.energy > 0) {
     text += card.energy > card.cost ? "获得 " : "返还 ";
     text += std::to_string(card.energy) + " 点能量。";
   }
+  if (card.strength > 0) text += "力量 +" + std::to_string(card.strength) + "，本场攻击每击增伤。";
+  if (card.retain_block) text += "剩余护盾保留至下回合。";
+  if (card.consume_poison) text += "耗尽毒层，每层追加 1 点伤害，可被盾挡。";
+  if (card.poison > 0) text += "施加 " + std::to_string(card.poison) + " 层中毒。";
   if (card.vulnerable > 0) text += "易伤 " + std::to_string(card.vulnerable) + " 层，后续攻击增伤 50%。";
-  if (card.strength > 0) text += "力量 +" + std::to_string(card.strength) + "，攻击每击增伤。";
-  if (card.retain_block) text += "下回合保留剩余护盾。";
-  if (card.consume_poison) text += "耗尽毒层，每层追加 1 点伤害。";
   return text;
 }
 

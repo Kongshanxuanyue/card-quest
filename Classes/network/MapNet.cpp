@@ -26,6 +26,7 @@ void MapNet::Poll() {
   if (!networked()) return;
 
   // [C集成-02] C（刘建韬）：只消费地图阶段的消息，STATE/REWARD 留给下一个场景。
+  // 队首不是本阶段前缀就 break，不破坏后续消息的先后顺序。
   std::string line;
   while (NetSession::Get().Peek(&line)) {
     if (mode_ == Mode::kHost) {

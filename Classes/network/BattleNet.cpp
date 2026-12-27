@@ -65,6 +65,7 @@ void BattleNet::Poll() {
         if (on_state_) on_state_(line.substr(6));
       } else if (line.rfind("RESULT|", 0) == 0) {
         // [C集成-07] C（刘建韬）：没有结算处理器时不能消费，留给结算流程。
+        // 适配层只按前缀取自己的消息，遇到其他阶段消息立即 break，保证顺序不被打乱。
         if (!on_result_) break;
         NetSession::Get().TakeIf("RESULT|", &line);
         const std::vector<std::string> parts = SplitString(line, '|');

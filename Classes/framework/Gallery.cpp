@@ -60,7 +60,7 @@ void ShowCards(Node* page, core::CharacterId role) {
 
 Scene* CreateCardGallery() {
   auto scene = Gallery("卡牌图鉴");
-  MakeLeftLabel(scene, "切换角色查看初始牌组与战后奖励卡池。", 17, 46, 536, kMuted);
+  MakeLeftLabel(scene, "井中月可复制牌组中的初始牌。战后奖励牌也可在雾市和旧书摊购买。", 17, 46, 536, kMuted);
   auto page = Node::create();
   scene->addChild(page);
   const auto role = core::CharacterId::kWarrior;
@@ -71,7 +71,7 @@ Scene* CreateCardGallery() {
 
 Scene* CreateRelicGallery() {
   auto scene = Gallery("遗物图鉴");
-  MakeLeftLabel(scene, "单人冒险可通过精英战与雾市获取遗物（不重复获取，集齐后改奖铜钱）。专属遗物只对对应角色开放。", 17, 46, 536, kMuted);
+  MakeLeftLabel(scene, "精英战和雾市提供本角色尚未持有的遗物。集齐后，精英战额外奖励 40 铜钱。", 17, 46, 536, kMuted);
   const auto& relics = core::Relics();
   for (size_t i = 0; i < relics.size(); ++i) {
     const auto& relic = relics[i];
@@ -88,6 +88,7 @@ Scene* CreateRelicGallery() {
     label->setAnchorPoint(Vec2::ANCHOR_MIDDLE_RIGHT);
     MakeLeftLabel(scene, relic.desc, 16, x + 105, y - 14, kMuted, {306, 46});
   }
+  MakeLeftLabel(scene, "回合结束时，腕绳先加盾，撑钟架再检查护盾，最后由露盏回血。", 16, 46, 28, kMuted);
   return scene;
 }
 }  // uiutil 命名空间
