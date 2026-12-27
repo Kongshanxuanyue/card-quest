@@ -83,3 +83,17 @@ if(WIN32)
 endif()
 add_test(NAME net.room_sync COMMAND room_sync_test)
 set_tests_properties(net.room_sync PROPERTIES TIMEOUT 30)
+
+# 房间离店等待回归：在线时等 ROOM_STATE，掉线才 4 秒兜底。
+add_executable(room_leave_test room_leave_test.cpp
+  content_test_catalog.cpp
+  "${world_dir}/Run.cpp"
+  "${world_dir}/EnemyCatalog.cpp"
+  "${network_dir}/NetCommon.cpp"
+)
+target_include_directories(room_leave_test PRIVATE "${classes_dir}")
+if(WIN32)
+  target_link_libraries(room_leave_test PRIVATE ${net_libs})
+endif()
+add_test(NAME net.room_leave COMMAND room_leave_test)
+set_tests_properties(net.room_leave PROPERTIES TIMEOUT 30)

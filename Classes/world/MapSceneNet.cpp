@@ -9,12 +9,10 @@
 
 #include "network/MapNet.h"
 #include "network/NetSession.h"
+#include "network/RoomLeaveWait.h"
 
 namespace core {
 namespace {
-
-// [C集成-11] C（刘建韬）：对手掉线后等待 ROOM_STATE 的兜底时间；对手在线时不算超时。
-constexpr float kRoomStateTimeoutSeconds = 4.0f;
 
 class NetworkMapScene final : public MapSceneBase {
  public:
@@ -63,21 +61,11 @@ class NetworkMapScene final : public MapSceneBase {
       std::string line;
       while (net::NetSession::Get().TakeIf("ROOM_STATE|", &line)) {
         if (!Run::Get().ApplyPlayerState(line)) continue;
-        waiting_room_state_ = false;
-        room_wait_ = 0.0f;
+        room_leave_wait_.Finish();
         network_.BroadcastMap(Run::Get().SerializeMap());
       }
-      if (waiting_room_state_) {
-        if (!net::NetSession::Get().PeerOnline()) {
-          room_wait_ += delta;
-          if (room_wait_ >= kRoomStateTimeoutSeconds) {
-            waiting_room_state_ = false;
-            room_wait_ = 0.0f;
-            network_.BroadcastMap(Run::Get().SerializeMap());
-          }
-        } else {
-          room_wait_ = 0.0f;
-        }
+      if (room_leave_wait_.Tick(delta, net::NetSession::Get().PeerOnline())) {
+        network_.BroadcastMap(Run::Get().SerializeMap());
       }
     }
     network_.Poll();
@@ -92,8 +80,7 @@ class NetworkMapScene final : public MapSceneBase {
       const std::string state = Run::Get().SerializePlayerState(1);
       net::NetSession::Get().Send(state);
     } else {
-      waiting_room_state_ = true;
-      room_wait_ = 0.0f;
+      room_leave_wait_.Begin();
     }
     host_vote_ = client_vote_ = -1;
     resolved_ = false;
@@ -167,8 +154,7 @@ class NetworkMapScene final : public MapSceneBase {
   int host_vote_ = -1;
   int client_vote_ = -1;
   bool resolved_ = false;
-  bool waiting_room_state_ = false;
-  float room_wait_ = 0.0f;
+  net::RoomLeaveWait room_leave_wait_;
 };
 
 }  // namespace
