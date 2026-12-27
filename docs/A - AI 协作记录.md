@@ -1,473 +1,479 @@
-# 《雾钟塔》A 模块 AI 协作记录
+# 《雾钟塔》战斗与卡牌模块 AI 协作记录
 
-**模块负责人** 宋品宣 · **开发工具** OpenAI Codex · **代码版本** [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc) · [战斗与卡牌模块设计](A%20-%20战斗与卡牌.md)
+**模块负责人**　宋品宣　·　**协作工具**　OpenAI Codex　·　**代码版本**　[3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)
 
-宋品宣提出玩法与联调问题，确定开发顺序。Codex 参与编写和调试战斗核心（`Battle`、`Player`、`Enemy`、`BattleDeck`）、场景与流程（`BattleScene`、`BattleFlow`）、联机快照读写（`Battle`、`BattleWire.h`），并编写和运行[战斗独立测试](https://github.com/Kongshanxuanyue/card-quest/tree/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle)。
+宋品宣负责战斗与卡牌模块，参与了大部分功能的代码编写，核对抽牌与遗物规则，并在试玩中反馈牌组查看和联机连接问题。Codex 参与方案讨论、C++ 代码生成与修改、故障排查、独立测试的编写与运行，以及文档整理。
 
-本文按开发顺序收录 2026 年 12 月 6 日至 26 日的 31 组对话节选。带姓名和日期的引文摘自项目会话，日期采用北京时间。引文省略了部分上下文、链接和列表符号，保留当时的判断。引文后的说明结合提交版本补充验证结果及后续变更。引擎入门和边界分析中的模拟问答单独标注，不计入原始对话。
+本文按技术主题编排，时间均为北京时间（UTC+8）。**提问、反馈和讨论背景**根据会话整理，标注该轮交流的开始时间。**复盘追问和试写示例**根据代码与测试补写。每条追问旁的“关联提交”标明代码提交时间和编号，不代表提问时间。实现细节和测试结果以文首所列版本为准。
 
-[项目入门](#项目入门) · [接口与分工](#接口与分工) · [战斗规则](#战斗规则) · [场景与整合](#场景与整合) · [联机排查与试玩反馈](#联机排查与试玩反馈) · [测试与交付](#测试与交付) · [边界情况推演](#边界情况推演)
+[框架与接口](#框架与接口) · [抽牌与弃牌](#抽牌与弃牌) · [出牌与结算](#出牌与结算) · [场景与联机](#场景与联机) · [测试与复现](#测试与复现)
 
-## 项目入门
+## 框架与接口
 
-### 从仓库目录找到战斗模块
+### 01　战斗模块要从哪个目录开始读
 
-最初查阅的是 `Classes/framework` 目录和小组分工文档。
+**宋品宣 · 提问**　*2026-12-06 19:36*<br>
+我负责分工文档中的战斗与卡牌部分。仓库里的 `Classes/framework` 已经提供了界面函数，战斗模块还需要实现哪些内容？
 
-> **宋品宣**　2026-12-06
->
-> 你读取一下，这是小组作业项目，看看里面都有什么我该干什么，文档里写的第一部分是我负责的
->
-> **Codex**
->
-> 你发的目录只有两个头文件，都归 D。你写战斗界面时会用 `SceneUtil.h` 里的按钮、标签、面板和大手牌接口。
+**Codex · 答复**　先读 `Classes/content/Battle.h`，确认一场战斗对外提供哪些操作。`SceneUtil.h` 负责创建按钮、标签和面板。按钮传递玩家的选择，战斗类决定这次操作能否执行，以及执行后还剩多少能量、手牌和生命值。
 
-查阅 A 模块时，从 [Battle.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.h#L23) 进入。D 模块提供的 [SceneUtil.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/framework/SceneUtil.h) 声明了界面组件。后续实现手牌按钮时，两部分通过点击回调连接。
+**复盘追问**　*关联提交 2026-12-24 22:59* · [2f493ef](https://github.com/Kongshanxuanyue/card-quest/commit/2f493ef992f45718491535098d76d03e3445442b)<br>
+我想先把出牌和回合流程写通。如果还没配置好 Cocos2d-x，能否单独检查这些规则？
 
-### 初识 Cocos2d-x（模拟问答）
+**Codex · 解析**　可以。用固定牌组构造 `PlayerSetup`，在测试程序中直接调用 `Setup()`、`Start()` 和 `PlayCard()`。用例能检查手牌与伤害。按钮是否对应正确的手牌位置，需要接入场景后再验证。
 
-以下问答根据项目初期的学习背景补写，示例取自后期完成的战斗场景。
+**代码对照**　[Battle.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.h#L23) · [SceneUtil.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/framework/SceneUtil.h#L3) · [独立测试工程](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/CMakeLists.txt#L12)
 
-**问**　以前写的 C++ 程序都是从 `main()` 进入循环，读入一个数字再处理一次。用 Cocos2d-x 写卡牌游戏，程序在哪里等玩家出牌？
+### 02　头文件里能否省略 std 前缀
 
-**答**　Cocos2d-x 是这个项目使用的 C++ 游戏引擎。引擎持续处理输入并绘制画面。地图和战斗各自对应一个场景，场景可以包含手牌按钮、血条和文字。地图选点成功后，[流程代码](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L138)创建战斗场景，再由 [Director](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L29) 切换当前场景。战斗场景把点击时要执行的函数交给按钮，引擎收到点击后调用这个函数。等待玩家操作期间，画面仍能刷新，联机场景也能继续处理消息。
+**宋品宣 · 提问**　*2026-12-07 09:59*<br>
+课程练习中经常使用 `using namespace std;`。在队长提供的工程骨架里，`BattleDeck.h` 和 `BattleDeck.cpp` 是否也可以这样写？
 
-**追问**　如果手里有两张同名牌，我点的是第二张，按钮怎么知道要移走哪一张？
+**Codex · 答复**　项目规范要求头文件避免使用 `using namespace`。这里沿用 `std::vector` 等限定名。其他文件包含这个头文件时，也会读到其中的 `using namespace` 指令，可能给后续的名称查找带来冲突。实现文件可以将简写限制在本文件或函数内。
 
-**答**　[手牌绘制代码](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L372)里有两个整数。`id` 表示牌的种类，`index` 表示它在这手牌里的位置。假设手牌为 `[7, 2, 7]`，两张 7 号牌的下标分别是 0 和 2。创建第三个按钮时，`[this, index]` 保存当时的下标 2，点击后调用 `Act(2)`。这样即使循环已经结束，按钮仍知道自己对应哪个位置。
+**复盘追问**　*关联提交 2026-12-06 20:08* · [847933f](https://github.com/Kongshanxuanyue/card-quest/commit/847933f8cf5961398e294c391c119a6bfc8f6a48)<br>
+如果只想在一段实现中简写 `vector`，有必要引入整个 `std` 命名空间吗？
 
-### 用一副牌验证第一次提交
+**Codex · 解析**　可以在函数体内写 `using std::vector;`，只引入当前需要的名字。牌堆模块的头文件仍使用 `std::vector<int>`，与队长的接口保持一致。
 
-> **宋品宣**　2026-12-06
->
-> 我还什么都没做，你先做个最简单的功能看看能不能提交
->
-> **Codex**
->
-> 这次只做了**固定种子洗牌和抽牌**。本地 C++ 测试确认，同一副牌用同一个种子会抽出相同的顺序，牌堆不足时只抽剩余的牌，抽空后返回空结果。
+**代码对照**　[BattleDeck.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.h#L12) · [BattleFlow.cpp 中的局部声明](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L21)
 
-第一笔提交 `847933f` 将洗牌和抽牌封装在 [BattleDeck](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L19) 中。假设洗牌后容器中的编号为 `[11, 13, 12]`，从末尾连续取两次，返回 `[12, 13]`，容器只剩 `[11]`。这个阶段还没有弃牌回收。
+### 03　怎样把一个抽牌类接入游戏
 
-### 约定代码的写法和讲解方式
+**宋品宣 · 提问**　*2026-12-07 10:02*<br>
+队长已经在头文件里声明了战斗接口。现在 `BattleDeck` 能单独完成洗牌和抽牌，距离实际进入一场战斗还缺哪些步骤？
 
-> **宋品宣**　2026-12-06
->
-> 以后我让你写代码啊，尽量用我能看懂的，比如说这学期程序设计范式或者数据结构学过的，如果说有比如说stl这种的函数你写了一个我不认识那没关系用就行了，但是不要用那些我完全没接触过的概念，尽量
->
-> **Codex**
->
-> STL 该用就用。遇到你可能没见过的函数，我会简单说一下它在这段代码里做什么。确实需要用到新概念时，我会解释为什么需要它，以及代码是怎么跑的。
+**Codex · 答复**　可以先沿着一张牌的去向读代码。`Setup()` 根据玩家资料建立牌堆，`Start()` 发起手牌，`PlayCard()` 处理选中的牌。`EndTurn()` 收走剩余手牌，在满足条件时结算敌方行动。单独运行牌堆测试，能确认抽出的牌和剩余数量，还看不到这些回合变化。
 
-### 头文件里能否使用 using namespace std
+**复盘追问**　*关联提交 2026-12-16 23:35* · [c306ab5](https://github.com/Kongshanxuanyue/card-quest/commit/c306ab536d2d784d86dda4a6b51f98f6bb272d23)<br>
+第一次接触 Cocos2d-x 时，我习惯用 `while` 循环等待输入。如果在战斗场景中一直等玩家选牌，画面和联机消息还能更新吗？
 
-> **宋品宣**　2026-12-07
->
-> 你那个代码能用using namespace std吗，一切先听队长的，以队长的那个骨架和接口为准
->
-> **Codex**
->
-> `BattleDeck.h` 里不能用 `using namespace std;`，队长的 README 明确规定头文件里不要写 `using namespace`。`BattleDeck.cpp` 里语法上可以用，README 也没有禁止。
+**Codex · 解析**　在游戏主线程中持续等待输入，会阻碍引擎处理后续事件。创建手牌按钮时可以先登记一个函数，玩家点击后再执行。联机期间，场景通过 `update(float)` 处理网络消息，战斗核心只在收到有效操作时推进战况。
 
-共享头文件会被多个源文件包含。在头文件中引入整个命名空间，会影响包含它的其他代码。[BattleDeck.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.h) 对标准库类型保留 `std::` 前缀。
+**代码对照**　[Battle.h](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.h#L23) · [手牌按钮](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L378) · [客机更新函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L194)
 
-### 一个抽牌类离可玩的游戏还有多远
+### 04　重新开战时怎样避免沿用上一场的数据
 
-> **宋品宣**　2026-12-07
->
-> 解释一下你都写了什么，还有在我负责的东西里面队长写的那些骨架和接口都是什么意思，我看你就写了个类，那就能跑起来游戏吗
->
-> **Codex**
->
-> **单靠我写的这个类，还跑不起来游戏。** 我提交的是战斗里的一小块：给定一副牌和一个种子，把牌洗好，再按顺序抽出来。它已经单独编译和测试过，还没接进队长定义的 `Battle::Start()`。
->
-> 你主要看两个头文件。**`Types.h` 约定大家传什么数据，`Battle.h` 约定你的战斗类能做什么。**
+**宋品宣 · 提问**　*2026-12-07 10:21*<br>
+`Battle::Setup()` 怎样把传进来的资料变成一场战斗自己的数据？单人和双人用的是同一套初始化过程吗？
 
-沿着一次单人操作可以查到三层代码。[手牌按钮](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L378)接收点击，[Battle::PlayCard](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L453)检查能量并执行卡牌效果，需要抽牌时才进入 [BattleDeck::Draw](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L24)。单独测过抽牌类，只能确认最后一步的行为。
+**Codex · 答复**　先检查玩家人数，再按席位逐个创建 `Player`。第一个席位用本场种子，第二个席位用种子加一。所有玩家准备好后，才用新状态替换旧状态。
 
-## 接口与分工
+**试写示例**　如果先清空原有玩家，再检查新资料，顺序会影响失败后的状态。
 
-### 战斗与冒险如何交接角色数据
+```cpp
+impl_->players.clear();
+if (players.empty() || players.size() > 2) {
+    return;
+}
+```
 
-> **宋品宣**　2026-12-07
->
-> 先做第一项，而且我觉得A和B其实区分不太开，我的内容很多也需要B的函数和类
->
-> **Codex**
->
-> 开战前，B 的 `Run::MakeSetups()` 把冒险里保存的血量、牌组和遗物整理成 `PlayerSetup`，再交给 A 的 `Battle::Setup()`。战斗中由 A 处理出牌、扣血和回合。打完后，再通过 B 的 `Run::SetHp()` 把剩余血量写回冒险，奖励和地图推进也走 `Run` 的接口。
+**复盘追问**　*关联提交 2026-12-07 10:20* · [0714085](https://github.com/Kongshanxuanyue/card-quest/commit/0714085232e35db1bfb9dc5c653d45e6ef513809)<br>
+这里已经对非法人数提前返回。为什么传入空列表后，原来正在进行的战斗仍然被清空了？
 
-[战斗入口](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L59)读取冒险数据，[初始化函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L376)为每个席位创建独立的战斗状态。角色在战斗中受到的伤害由战斗模块记录，战斗结束后再由[场景逐人写回生命值](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L165)。
+**Codex · 解析**　执行到 `return` 时，`clear()` 已经修改了原对象。把人数检查放到最前面，再用临时对象准备新数据。这样输入无效时原对象完全不变，从双人切回单人时也不会留下第二名玩家。
 
-### 读懂构造函数中的引用和复制
-
-> **宋品宣**　2026-12-07
->
-> 所以你怎么写的，怎么实现的，详细讲解到我能懂的程度
->
-> **Codex**
->
-> 这里 `const PlayerSetup&` 的意思是构造函数可以直接**读**传进来的资料。`Player` 里的血量、遗物和牌堆都由它自己保存，所以之后战斗里扣血、抽牌时，B 那边保管的冒险资料不会跟着一起变。
+**验证**　[setup_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/setup_test.cpp#L38) 检查空列表和三人输入不会覆盖当前玩家，随后再验证双人开局及切回单人的结果。参见[初始化顺序](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L376)。
 
-[Player 构造函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L49)通过只读引用接收资料，再把需要的值保存到成员变量中。能否独立修改取决于成员如何保存数据，单凭参数前面的 `const` 不能保证数据独立。
+### 05　进入下一场战斗时，生命值从哪里取
 
-[setup_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/setup_test.cpp#L19) 在初始化后将传入角色的生命值改为 3，清空传入的牌组和遗物。战斗中的角色仍有 31 点生命、6 张牌和原有遗物。这验证了开战后修改输入数据不会改变场上的角色。
-
-### 对照队友的 Run.cpp 区分两次初始化
+**宋品宣 · 提问**　*2026-12-07 23:18*<br>
+我对照了冒险模块的 `Run.cpp`。它已经在创建角色时初始化生命值、牌组和遗物，战斗模块为什么还要再建立一个 `Player`？两处数据怎样衔接？
 
-提问附有队友提交的 `Run.cpp` 片段，其中包含 `MakeRunPlayer`、`NewGame` 和 `SetCharacter`。
+**Codex · 答复**　`Run` 保存整局冒险的进度，`Player` 保存单场战斗中的手牌、护盾和能量等状态。角色初始生命为 50，第一场结束时剩余 31。第二场开战时，`Run::MakeSetups()` 应传入 31，战斗结束后再用 `Run::SetHp()` 写回新的生命值。
 
-> **宋品宣**　2026-12-07
->
-> 这个是不是
->
-> **Codex**
->
-> **他开的是整局冒险，你准备的是其中一场战斗。** 比如战士开局有 50 血，打完第一场还剩 31 血。B 的 `RunPlayer` 应该记下这 31 血。
-
-最容易混淆的是“创建角色”和“进入下一场战斗”。第一次建角色时可以使用满血，第二次进战斗时若重新从角色定义取满血，上一场受到的伤害就会消失。[战斗场景](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L59)从 `Run::MakeSetups()` 取得当前值。
-
-### 在 GitHub 上读懂代码差异
-
-> **宋品宣**　2026-12-08
->
-> 这个夹在代码里的@@是什么啊
->
-> **Codex**
->
-> `@@` 是 GitHub 在**提交差异页面**里加的标记，用来告诉你下面这段代码在新旧文件里各从哪一行开始。它不会出现在 `.cpp` 文件中。
-
-原对话中的示例为 `@@ -35,10 +36,24 @@`。旧文件从第 35 行起显示 10 行，新文件从第 36 行起显示 24 行，两边都包含未改动的上下文。
+**复盘追问**　*关联提交 2026-12-07 10:20* · [0714085](https://github.com/Kongshanxuanyue/card-quest/commit/0714085232e35db1bfb9dc5c653d45e6ef513809)<br>
+构造函数接收的是 `const PlayerSetup&`。如果传进来的是引用，之后修改原来的资料会不会影响战斗？
 
-## 战斗规则
+**Codex · 解析**　要看成员变量保存了什么。`hp_(setup.hp)` 把生命值复制到成员变量，`deck_(setup.deck, seed)` 用传入的牌组构造本场牌堆。`const` 只限制通过该引用修改输入，数据独立来自构造时的复制。
 
-### 起手张数由谁决定
+**验证**　[setup_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/setup_test.cpp#L19) 在开战资料传入后将原生命值改为 3，并清空牌组与遗物。战斗角色仍保留 31 点生命、6 张牌及原有遗物。参见[Player 构造函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L49)。
 
-> **宋品宣**　2026-12-08
->
-> 似乎静默猎手有默认遗物手牌变七张，这个是我要考虑的么
->
-> **Codex**
->
-> 在 `Battle::Start()` 里，遍历每位玩家自己的遗物，把符合条件的额外抽牌数加到基础 5 张上，再调用 `DrawToHand()`。双人时，额外的牌只发给持有遗物的人。
+## 抽牌与弃牌
 
-提问中的角色是玩法参照。《雾钟塔》在[开战时](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L397)按席位读取遗物的触发条件和加成值。[relic_start_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/relic_start_test.cpp#L19) 中，携带百草囊的玩家起手 6 张，队友 5 张。再次调用 `Start()` 后，测试确认持有者的起手牌与首次相同，抽牌堆仍余 3 张。额外抽 2 张的测试遗物 `bonus_two` 用于验证 7 张起手。
+### 06　第一次开战要补几张牌
 
-### 抽牌堆只剩两张时，为什么补不满五张
+**讨论背景**　*相关交流 2026-12-08 10:18*<br>
+`Setup()` 负责准备牌堆，`Start()` 负责发起手牌。两步分开后，需要处理手里已经有牌和重复开战两种情况。
 
-> **宋品宣**　2026-12-08
->
-> 每次抽五张，打出去的牌直接进入弃牌堆，然后没打出去的手牌在回合结束之后进入弃牌堆，下一个回合再从抽牌堆里抽五张……我看你现在写的似乎没有重新洗牌功能
->
-> **Codex**
->
-> `Player::DrawToHand()` 目前会按**当前抽牌堆**的张数提前截断请求。比如想抽 5 张，剩 2 张时它只会向 `Draw()` 要 2 张。加上重新洗牌后，要让 `Draw()` 自己处理能抽多少。
+**复盘追问**　*关联提交 2026-12-08 10:23* · [10dd6a2](https://github.com/Kongshanxuanyue/card-quest/commit/10dd6a28389917c2d4134c88ec7a99d7a40ca95b)<br>
+我先调用 `DrawToHand(2)` 检查抽牌功能，随后调用 `Start()`。基础起手是五张，现在应该再抽五张还是三张？
 
-[手牌层](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L139)只预留存储空间，把请求的 5 张原样传给[牌堆](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L24)。[reshuffle_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/reshuffle_test.cpp#L20) 从抽牌堆剩 2 张、弃牌堆有 4 张的状态开始。先拿走原来的 2 张，再洗回 4 张并补抽 3 张，最后抽牌堆剩 1 张。若恰好只要 2 张，弃牌堆保持原样，直到下次需要抽牌。
+**Codex · 解析**　此处的五张是开战时希望达到的手牌数。牌组足够且没有额外加成时，手中已有两张，只需补三张。应先比较当前张数与目标张数，再做减法，避免无符号整数在当前张数较大时得到异常大的差值。
 
-### 依据队友的配置修正预期
+**复盘追问**　*关联提交 2026-12-08 10:23* · [10dd6a2](https://github.com/Kongshanxuanyue/card-quest/commit/10dd6a28389917c2d4134c88ec7a99d7a40ca95b)<br>
+如果再次调用 `Start()` 时手牌正好还是五张，只靠补差值，能否保证整套初始化只执行一次？
 
-> **宋品宣**　2026-12-08
->
-> 谢柯和杨舸帆分别负责D和B，他们今天又有新的提交，你看看
->
-> **Codex**
->
-> D 表里已经有「百草囊」，效果是**开战多抽 1 张**。这版还没把它配进雾药师的初始遗物。因此你写 `Start()` 时，应该读取玩家实际持有的遗物和表里的 `value`。
+**Codex · 解析**　补差值只能限制抽牌。再次触发开战遗物或重新创建敌人仍会改变战况。`Start()` 入口检查 `started`，已开战就直接返回。
 
-这里区分了三个数据来源。角色配置决定带什么遗物，遗物表决定每件的触发条件和数值，[Player::RelicValue](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L85)只累计本角色实际持有、触发时机和效果均匹配的条目。
+**验证**　[start_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/start_test.cpp#L17) 分别检查首次发牌、重复调用、已有两张牌时补到五张。[enemy_start_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/enemy_start_test.cpp#L26) 检查重复调用后敌人对象仍为原对象。
 
-### 敌人显示“攻击 6”以后，什么时候扣血
+### 07　起手抽五张，遗物加成写在哪里
 
-> **宋品宣**　2026-12-10
->
-> 你接下来会做什么，做不只是首条意图，而是完整战斗吗
->
-> **Codex**
->
-> 玩家结束回合时弃掉剩余手牌，敌人执行当前意图，然后切到下一条。比如它这轮攻击 6，下轮准备加盾 4。
-
-[basic_combat_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/basic_combat_test.cpp#L42) 中，玩家以 20 点生命、3 点能量开局。先攻击，敌人从 30 血降到 24 血。再防御，玩家获得 5 点护盾。直到结束回合，敌人的 6 点攻击才生效，玩家剩 19 血。下一轮界面显示的意图变成加盾，玩家能量恢复到 3 点。
-
-### 把出牌、回合和胜负接到一起
+**宋品宣 · 提问**　*2026-12-08 10:25*<br>
+有的角色会因初始遗物多抽两张牌。如果所有角色开局都固定抽五张，这类效果该由角色配置处理，还是在战斗开始时计算？
 
-> **宋品宣**　2026-12-10
->
-> 三个一起完成吧
->
-> **Codex**
->
-> 双人时，所有存活玩家结束回合后敌人才行动，基础攻击暂定打第一位存活的玩家。
->
-> **胜负**在敌人血量归零时判胜，全部玩家阵亡时判负。战斗结束后拒绝继续操作。
-
-**规则变更**　初版先攻击一人，整合时改为攻击所有存活玩家。终版[显示函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L257)在双人界面显示“全体攻击 6”，网络快照仍使用“攻击 6”。[intent_display_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/intent_display_test.cpp#L19) 同时检查了主客机的显示文字、快照字段和两名无护盾玩家各损失 6 点生命的结果。
+**Codex · 答复**　角色配置决定初始携带哪些遗物，遗物表给出触发时机和效果值。开战时对每名玩家分别计算基础张数与额外张数之和，再调用 `DrawToHand()`。
 
-### 抽牌技能何时进入弃牌堆
+**复盘追问**　*关联提交 2026-12-10 17:44* · [6f22c3f](https://github.com/Kongshanxuanyue/card-quest/commit/6f22c3fd7506351a66023038290915e860a40cc6)<br>
+如果根据角色编号直接发七张牌，第一次测试可能也会通过。怎样判断实现是否真的读取了遗物？
 
-> **宋品宣**　2026-12-12
->
-> 你下一步要做什么
->
-> **Codex**
->
-> 打出「抽 2 张」的牌时，如果抽牌堆只剩 1 张，就先抽这 1 张，再洗回弃牌堆补 1 张。正在结算的技能牌要等抽完才进弃牌堆，避免这次就把自己抽回来。
+**Codex · 解析**　固定角色和牌组，只改变遗物。再加入一名没有抽牌加成的队友，就能同时检查效果来源和生效范围。
 
-[出牌结算](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L494)先将抽到的牌追加到手牌末尾，再按原下标移走技能牌。[card_draw_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/card_draw_test.cpp#L47) 将牌组缩减到只剩这一张技能牌。打出后手牌应为空，弃牌堆应有 1 张牌。下一回合才能重新抽到它。若提前把技能牌放进弃牌堆，这个用例会在出牌后立即失败。
+| 测试条件             | 预期结果              |
+| ---------------- | ----------------- |
+| 两人均无起手抽牌加成       | 各抽 5 张            |
+| 只有第一人携带百草囊       | 第一人抽 6 张，第二人抽 5 张 |
+| 单人携带额外抽 2 张的测试遗物 | 抽 7 张             |
+| 再次调用 `Start()`   | 已发的手牌保持不变         |
 
-### 回合毒伤与主动耗毒如何结算
-
-> **宋品宣**　2026-12-13
->
-> 做，把**中毒施加、回合结算和耗毒**  做了，做之前看看队友们有没有新的更新
->
-> **Codex**
->
-> **回合结算**按当前毒层直接扣血，再减 1 层。敌人被毒死就跳过它的行动。
->
-> **耗毒**清空旧毒层，每层追加 1 点出牌伤害，这部分按普通伤害处理护盾。
+**代码对照**　[Battle::Start](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L397) · [Player::RelicValue](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L85) · [relic_start_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/relic_start_test.cpp#L19)
 
-[poison_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/poison_test.cpp#L37) 中，敌人有 30 点生命、4 点护盾和 3 层毒。打出基础伤害为 5 的[耗毒牌](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L516)，护盾抵消 4 点，基础伤害扣除 1 点生命，耗毒再扣除 3 点。敌人剩 26 点生命、0 层毒，本轮结束时不再扣血。
-
-双人战斗还需要区分个人结束和整轮结束。[EndTurn](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L554) 检查是否仍有存活玩家尚未结束。[turn_order_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/turn_order_test.cpp#L19) 分别让主机和客机先结束，得到相同的结算结果。
-
-| 操作完成后 | 当前回合 | 敌人生命 | 中毒层数 |
-| --- | ---: | ---: | ---: |
-| 客机玩家施毒 | 1 | 57 | 4 |
-| 第一名玩家结束 | 1 | 57 | 4 |
-| 第二名玩家结束，敌人行动完毕 | 2 | 53 | 3 |
+### 08　牌堆还能补抽，为什么只拿到两张
 
-## 场景与整合
+**宋品宣 · 提问**　*2026-12-08 13:38*<br>
+我在检查抽牌流程时发现，当前实现缺少弃牌回收。打出的牌应在效果结算后进入弃牌堆，未使用的手牌在回合结束时弃置。下一回合如果抽牌堆不足五张，应当怎样洗回弃牌并补足手牌？
 
-### 从战斗规则到可点击的场景
-
-> **宋品宣**　2026-12-16
->
-> 队长要求今天把战斗界面相关的内容，你看看是什么意思，在此之前先看队友的更新
->
-> **Codex**
->
-> 我们之前写的 `Battle` 类负责算规则。`BattleScene` 负责把这些规则接到玩家看得见、点得到的界面上。从地图点进战斗后，能看到手牌、血量、格挡、能量和敌人意图。点牌调用 `PlayCard()`，点结束回合调用 `EndTurn()`，界面随结果刷新，打完进入奖励或结算。
+**Codex · 答复**　先保留原有抽牌顺序。抽牌堆还有两张，就先取这两张，再洗回弃牌堆，继续补抽三张。如果两堆合计不足五张，只抽实际剩余的牌。
 
-[单机点击流程](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L138)从 `Act(index)` 进入 `Resolve(0, index)`。出牌时执行 `PlayCard`，结束回合按钮传入负数，改为执行 `EndTurn`。[Refresh](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L127) 通过 `scheduleOnce` 延后移除旧控件，等当前点击回调结束再重绘。`refreshing_` 用于防止重复安排刷新。
+**试写示例**　为了防止抽牌数量超过剩余张数，调用方可能会提前加上以下限制。
 
-### 第一版界面怎样验收
-
-> **宋品宣**　2026-12-16
->
-> 你先把战斗界面写出来提交了吧
->
-> **Codex**
->
-> **已经实际运行测试**，成功打败史莱姆并进入选牌界面，也验证了六张起手牌和战斗失败流程。
-
-战斗胜利是规则层的结果，点击“领取奖励”涉及场景切换。[结算按钮](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L434)调用 `finish_` 回调，[Finish](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L124)根据胜负和所在楼层选择奖励页或结算页。单独检查 `win()` 无法覆盖这段流程。
-
-### 联机出牌由哪一端计算伤害
-
-> **宋品宣**　2026-12-16
->
-> 整合地图入口吧，双人联机同步是什么？你也可以做
->
-> **Codex**
->
-> 假设你是主机，杨同学是客户端。他打出一张攻击牌时，电脑会把出牌指令发给你，由你的电脑计算伤害，再把最新战况发送给他。这样双方看到的敌人血量就能保持一致。
-
-[客机](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L138)发送所选手牌的下标，等待主机确认。主机校验出牌条件、计算伤害，再将战斗状态发给客机。[snapshot_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/snapshot_test.cpp#L18) 用第二个战斗对象读取快照，验证它无法直接出牌或结束回合。收到截断的消息时，[快照读取函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L774)拒绝更新，保留上一份有效状态。
-
-### 整合后核对卡牌效果和消息处理
-
-> **宋品宣**　2026-12-19
->
-> 你是做到哪一步了，说一下
->
-> **Codex**
->
-> - 镜子首领根据玩家出牌改变意图。
-> - 新增状态的界面显示和联机同步。
-> - 保留队长新增的 `TakeIf()` 消息处理机制。
-
-**敌人意图**　[镜子首领](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L215)根据最后打出的牌种类切换意图，数值从敌人的行动表读取。[effects_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/effects_test.cpp#L15) 中，第一名玩家出技能后意图为“护盾 +6”，另一名玩家接着出攻击牌，意图改为“攻击 6”。因此界面要在每次出牌后更新。
-
-**联机消息**　若一次收到战斗状态和奖励消息，[客机更新函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L194)先用 `TakeIf` 读取 `STATE`，遇到 `REWARD` 或 `RESULT` 后交给后续流程。这样战斗结束时，奖励数据仍能抵达处理它的场景。
+```cpp
+const auto n = std::min(count, deck_.DrawCount());
+const auto drawn = deck_.Draw(n);
+```
 
-### 新地图的战斗入口
-
-> **宋品宣**　2026-12-19
->
-> 可以可以，先适配地图吧
->
-> **Codex**
->
-> 地图适配代码已在本地完成，9 项地图测试全部通过，8 层快速模式和 15 层完整版均已实际通关。
-
-适配还要处理开战失败。新地图会先锁定玩家选中的节点。若无法创建战斗场景，[地图入口](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L138)在支持新版节点协议的工程中调用 `CancelFailedBattleStart()`，再重建地图并显示错误，否则玩家可能停在无法重新选点的页面。地图适配于 12 月 23 日提交，编号为 `3fcccb1`。
-
-## 联机排查与试玩反馈
-
-### 定位加入房间时的卡死
-
-> **宋品宣**　2026-12-22
->
-> 昨天晚上我测试双人联机发现不行，一输入房间号就卡死未响应，这个怎么解决，是我负责的问题吗
->
-> **Codex**
->
-> `connect()` 是阻塞式连接函数。如果连接不上主机，它可能长时间卡住游戏主线程，导致窗口显示未响应。
->
-> 如果你是刚输入文字、还没点击加入就卡死，则需要检查大厅的 `EditBox` 输入框。
-
-排查时先记录窗口失去响应的操作位置。输入文字、点击加入、客户端进入房间和进入战斗分别对应不同阶段。当时的阻塞连接是待验证的原因，只有点击加入后才会走到这条连接路径。输入阶段的问题应先检查大厅控件。
-
-### 复测时区分未响应和闪退
-
-> **宋品宣**　2026-12-23
->
-> 队长改了，你再试试呢
->
-> **Codex**
->
-> - IP 输入、加入房间正常。
-> - 客户端可以选角色并准备。
-> - 主机两次发生闪退，异常代码均为 `0xc0000005`。
-
-复测版本已能进入准备阶段。主机进程退出与输入框失去响应是两种现象。异常代码能说明发生了访问冲突，具体出错位置仍需结合调用栈确认。该记录描述的是当次测试版本。
-
-### 同机能加入，为什么换成房间显示的地址就失败
-
-> **宋品宣**　2026-12-23
->
-> 可以了，但是我创建房间之后他给我生成的ip不是你给的这个啊，只有填你这个才行，填他生成的那个不行，为什么
->
-> **Codex**
->
-> 我看了源码中的 `GetLocalIPv4()`，它直接选择第一个非回环 IPv4 地址。
-
-同机双开可以通过本机回环地址通信。两台设备联机时，需要选择另一台设备能够访问的主机网卡地址。电脑同时启用多个网络接口时，枚举顺序无法说明对方连接的是哪个网络。这项排查针对大厅显示的地址，发生在战斗场景启动之前。
-
-### 战斗中能否查看牌组并保存进度
-
-> **宋品宣**　2026-12-23
->
-> 还有为何呢么看不了我的牌组有什么牌？这个又是谁该解决的，还有中途无法保存并退出，只能全部关掉再重进，这又是谁的部分
->
-> **Codex**
->
-> - **点击抽牌堆**，查看剩余卡牌，隐藏实际抽取顺序。
-> - **点击弃牌堆**，查看已经弃掉的卡牌。
-> - **查看完整牌组**，显示本局拥有的全部卡牌。
->
-> 虽然我们已经实现了 `Battle::Serialize()`，但它主要服务于联机同步，抽牌堆和弃牌堆只记录了数量，无法完整恢复战斗。
+**复盘追问**　*关联提交 2026-12-08 14:38* · [a37216b](https://github.com/Kongshanxuanyue/card-quest/commit/a37216bdaebed54a9057f6d393ea23c482acfd71)<br>
+假设我已经在 `Draw()` 里处理了重新洗牌，为什么按上面的写法，抽牌堆有两张、弃牌堆有四张时，仍然只能抽两张？
 
-后续提交 `7143b12` 增加了[战斗牌组查看](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L284)。界面按种类统计并分页，完整牌组包含手牌、抽牌堆和弃牌堆。[新版快照](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L755)增加了客方两堆的卡牌明细，排序后的编号可以回答“还剩什么牌”，但没有记录接下来的真实抽取顺序和随机数生成器状态。仅凭这份显示数据无法继续一场中断的战斗。
+**Codex · 解析**　这两行代码把请求从 5 改成了 2。`Draw(2)` 取走原来的两张后，任务已经完成，自然不会进入第三次取牌。调用方应保留原始请求 `deck_.Draw(count)`，由牌堆根据两堆的总量决定实际张数。
 
-## 测试与交付
+**手算对照**　固定抽牌堆 2 张、弃牌堆 4 张，只改变请求张数。
 
-### 分支上已有的改动是否进入整合版
+| 请求    | 抽取过程                 | 最终抽牌堆 | 最终弃牌堆 |
+| ----- | -------------------- | -----:| -----:|
+| 抽 5 张 | 先取 2 张，洗回 4 张，再取 3 张 | 1     | 0     |
+| 抽 2 张 | 取完即停止，无须提前洗牌         | 0     | 4     |
 
-> **宋品宣**　2026-12-24
->
-> 马上就要提交了，还有什么我需要做的吗，或者是我需要提醒队员的，你可以看一眼他们今天有没有提交
->
-> **Codex**
->
-> 我刚刚实际验证了，你的两笔提交可以依次应用到队长的集成源码，而且合入后的十个战斗源码文件与我们之前测试通过的版本完全一致。
+**验证**　[reshuffle_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/reshuffle_test.cpp#L20) 用 2 张抽牌和 4 张弃牌验证补抽，再用 2 张抽牌和 1 张弃牌验证恰好抽完时不会提前洗牌。
 
-当时核对的两笔提交是地图适配 `3fcccb1` 和牌组查看 `7143b12`。核对时将改动应用到整合源码的本地副本，再对照战斗文件。这个结果用于判断可否整合，主分支是否已包含改动仍以实际合并记录为准。
+**代码对照**　[Player::DrawToHand](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L139) · [BattleDeck::Draw](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L24)
 
-### 将独立测试随代码交付
+### 09　抽牌技能会不会把自己抽回来
 
-> **宋品宣**　2026-12-24
->
-> 可以，你把战斗核心独立测试提交了吧
->
-> **Codex**
->
-> 新增了独立测试工程，包含 13 项测试、测试数据和运行说明。
+**讨论背景**　*相关交流 2026-12-12 19:56*<br>
+重新洗牌接入后，Codex 在讨论下一步开发内容时提出了抽牌技能的结算顺序问题。
 
-[独立测试工程](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/CMakeLists.txt#L12)直接编译 `Battle.cpp`、`BattleDeck.cpp`，配合固定的卡牌、敌人与遗物测试数据运行。测试程序直接调用战斗接口，无需启动 Cocos2d-x 窗口。按钮点击和页面跳转则需要另外运行游戏验证。
+**复盘追问**　*关联提交 2026-12-13 12:51* · [4fde6fd](https://github.com/Kongshanxuanyue/card-quest/commit/4fde6fdb5529d50067261d2a40ad333f4863813e)<br>
+普通牌打出后要进弃牌堆。如果我先把“抽两张”放进弃牌堆，再处理它的效果，而此时抽牌堆已经空了，会发生什么？
 
-### 同机双开与双机联调的区别
+**Codex · 解析**　这张技能牌会参与本次洗牌，可能被自己的效果抽回。处理时先记下原手牌下标，把抽到的牌追加至手牌末尾，最后按原下标移走技能牌。追加不会改变已有元素的下标，但 `vector` 扩容可能使原先指向元素的引用失效。
 
-> **宋品宣**　2026-12-26
->
-> 想在两个主机上运行，你能连上我的网络吗？
->
-> **Codex**
->
-> 之前的双开测试也是在你这台电脑上完成的。
->
-> 我虽然具备联网能力，但无法直接加入你的 Wi-Fi，充当第二台电脑。
+**验证**　[card_draw_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/card_draw_test.cpp#L47) 将牌组缩小到只剩这一张技能牌。打出后应当是手牌 0 张、弃牌堆 1 张，下一回合才能把它抽回来。参见[出牌结算](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L494)。
 
-同一进程中的两个战斗对象可以验证快照读写。同一台电脑启动两个游戏进程，还可以检查大厅、指令发送和场景切换。跨设备可达性需要两台设备实际连接后才能确认。
+## 出牌与结算
 
-### 整合前选择答辩演示内容
+### 10　地图已有敌人编号，怎样验证开战逻辑
 
-> **宋品宣**　2026-12-26
->
-> 下午要整合了，后天要答辩了，你把测试和文档写写吧
->
-> **Codex**
->
-> 后天答辩前，建议你重点看我写的那两页 PDF，尤其是抽牌洗牌、双人回合结算和战斗快照这三个部分。
+**讨论背景**　*相关交流 2026-12-10 17:50*<br>
+最初对接地图时，地图能返回敌人编号，正式敌人表还在开发中。需要先验证战斗是否能按编号创建敌人并读取首条意图。
 
-| 阶段 | 提交 | 独立测试数 | 新增验证内容 |
-| --- | --- | ---: | --- |
-| 12 月 24 日 | `2f493ef` | 13 | 开战、牌堆、出牌、状态效果、胜负和快照等基础用例 |
-| 12 月 26 日 | `b455a31` | 16 | 同种子复测、非法操作、双人结束次序 |
-| 12 月 26 日 | `3d03416` | 18 | 敌人意图显示和长战斗日志 |
+**复盘追问**　*关联提交 2026-12-10 18:07* · [4b29515](https://github.com/Kongshanxuanyue/card-quest/commit/4b2951567e923d90fd1def8ecb61aa9564c89d0c)<br>
+如果我暂时在 `Battle::Start()` 里写死敌人的生命值和攻击力，测试可以通过。等接入正式敌人表，还能据此确认编号查询正确吗？
 
-### 固定种子能否还原整局操作
+**Codex · 解析**　把固定数值放在测试用的 `core::GetEnemy(id)` 中，保留战斗代码的正常查询过程。用 `test_attacker` 验证生命值为 30、首条意图为攻击 6，再换一个不存在的编号，确认没有误用上一场的敌人。
 
-> **宋品宣**　2026-12-26
->
-> 你今天的这个说什么种子复测，是能复现每一局的所有行动吗
->
-> **Codex**
->
-> 但是，如果你第一局打出了抽两张牌的卡，第二局没有打，那么后续的手牌就可能发生变化。
->
-> 种子控制随机性，玩家的选择仍然由玩家决定。
+**复盘追问**　*关联提交 2026-12-10 18:07* · [4b29515](https://github.com/Kongshanxuanyue/card-quest/commit/4b2951567e923d90fd1def8ecb61aa9564c89d0c)<br>
+敌人没有行动表和敌人编号查不到，界面都没有攻击数值。程序怎样区分两种情况？
 
-[replay_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/replay_test.cpp#L8) 以相同的 12 张牌和种子 `1226` 启动两场战斗。两局每轮都打出第一张手牌并结束回合，只有其中一局查看牌堆。测试连续运行 8 轮，每轮在出牌前、出牌后和结束回合后各比较一次快照。
+**Codex · 解析**　先检查 `Battle::GetEnemy()` 能否返回敌人对象。对象存在但 `intent()` 为空时，敌人可以待机。编号无效、无法建立敌人对象时，战斗场景会拒绝进入。
 
-[牌堆查询函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L7)复制牌堆后对副本排序，实际抽牌顺序保持不变。上述 24 次比较检验了查看牌堆是否会影响后续战斗。要重放一场真实对局，还需保留初始状态、规则版本和玩家操作顺序。
+**代码对照**　[测试敌人表](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/enemy_test_catalog.cpp#L6) · [enemy_start_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/enemy_start_test.cpp#L30) · [场景入口](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L74)
 
-### 整理仓库中的模块设计文档
+### 11　从敌人意图推进到一轮完整战斗
 
-> **宋品宣**　2026-12-26
->
-> 你要写的是一款游戏的软件项目说明，你得想正规开发者在GitHub上提交的那样，就像正规软件公司会写的那样去写
->
-> **Codex**
->
-> 保留了类关系图和联机时序图，增加了源码定位链接。18 项独立测试均重新运行通过。
+**宋品宣 · 提问**　*2026-12-10 18:15*<br>
+目前能够读取敌人的首条意图。要让战斗从开局一直进行到胜负，出牌、敌方行动和回合切换应该怎样衔接？
 
-[模块设计报告](A%20-%20战斗与卡牌.md)按职责、接口、规则与验证组织。类图说明各对象保存哪些数据，时序图展示双人操作的先后顺序。本文件按开发时间保留问题、当时的回复和后续修订。
+**Codex · 答复**　意图表示敌人接下来准备执行的动作。玩家仍可先使用卡牌。所有存活玩家结束回合后，敌人才执行当前意图，随后更新下一条意图。若战斗已经结束，就停止推进。
 
-## 边界情况推演
+**复盘追问**　*关联提交 2026-12-10 18:27* · [d8ed01d](https://github.com/Kongshanxuanyue/card-quest/commit/d8ed01d1a4fadb37d679223ca396c65608651f01)<br>
+玩家有 20 点生命，敌人准备攻击 6 点。我先出一张防御牌获得 5 点护盾。如果新一轮开始时要清空护盾，应该在哪一步清空？
 
-以下两组模拟问答由 Codex 根据已提交的代码和测试构造，未计入原始对话。
+**Codex · 解析**　先让护盾抵挡本轮攻击，玩家只损失 1 点生命。下一轮开始时，再按是否具有留盾效果处理剩余护盾。若在敌人攻击前清空，玩家就会损失全部 6 点生命。
 
-### 非法出牌是否会改变下一手牌
+**验证**　[basic_combat_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/basic_combat_test.cpp#L42) 检查回合切换后玩家剩余 19 点生命，能量恢复到 3，敌人下一条意图为加盾。双人攻击范围在整合后改为全体，[intent_display_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/intent_display_test.cpp#L19) 另行核对两名玩家的实际损失。
 
-**问**　能量不足时，出牌失败，生命值、能量和手牌都没变。为什么还要继续打一轮？
+### 12　中毒与耗毒是否共用一套伤害结算
 
-**答**　牌堆界面按编号排序。假设错误处理把抽牌堆最上面的两张不同卡牌交换了位置，界面仍会显示同一份清单，下一手前两张牌的顺序却会对调，同一个手牌下标可能选中另一张牌。
+**宋品宣 · 提问**　*2026-12-13 12:36*<br>
+中毒机制包含施加毒层、回合结算和主动耗毒三个部分。这三个环节应当按什么顺序处理？
 
-**追问**　怎样排除洗牌造成的差异？如果起手没有高费牌怎么办？
+**Codex · 答复**　普通毒伤在敌人行动前按当前层数直接扣除生命，再减少一层。耗毒牌立即消耗旧毒层，每层追加一点普通伤害，护盾可以抵消这部分伤害。
 
-**答**　[rejected_actions_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/rejected_actions_test.cpp#L9) 用相同的种子和牌组创建两局，只在其中一局尝试非法操作。9 张牌里有 5 张需要 4 点能量，其他牌只有 4 张，因此起手 5 张至少包含一张打不出的牌。两局随后按同一顺序结束回合，再比较含有新手牌的快照。这样既能稳定触发拒绝分支，也能检查错误处理有没有影响下一次抽牌。
+**复盘追问**　*关联提交 2026-12-13 12:56* · [b5d4e88](https://github.com/Kongshanxuanyue/card-quest/commit/b5d4e88900d2063143116d448c156b400f76cee3)<br>
+敌人有 30 点生命、4 点护盾和 3 层毒。若耗毒牌本身造成 5 点伤害，本轮结束时还需要再扣 3 点毒伤吗？
 
-### 联机快照为什么允许缺两项，却拒绝只缺一项
+**Codex · 解析**　基础伤害先消耗 4 点护盾并扣除 1 点生命。耗毒再造成 3 点伤害并清空毒层，敌人剩 26 点生命。回合结束时已没有可结算的旧毒层。
 
-**问**　客机收到的快照里，抽牌堆和弃牌堆的明细都缺失时能继续游戏，只缺弃牌堆明细时却会拒绝更新。空弃牌堆也会报错吗？
+**验证**　[poison_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/poison_test.cpp#L37) 在出牌后和结束回合后都检查了敌方生命值。若同一批毒层被使用两次，第二次检查就会失败。
 
-**答**　空牌堆仍有一条明细，内容为空，张数为 0。旧版主机对牌堆只发送张数，两条明细都缺失时，客机可以按旧格式读取，但不能据此还原卡牌编号。只收到一条时，数据不符合任何一种完整格式。
+### 13　一张牌同时耗毒和施毒，应该先算哪一项
 
-**追问**　如果解析到最后才发现明细缺失，前面读到的血量会不会已经显示在界面上？
+**讨论背景**　*相关交流 2026-12-13 12:36*<br>
+部分测试牌能在同一次出牌中消耗旧毒层并施加新毒层。结算顺序决定新毒能否留到回合结束。
 
-**答**　[ApplySnapshot](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L774) 先把数据读入临时对象。若快照携带牌堆明细，就检查[两条明细是否成对、张数是否相符](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L821)。整条快照通过校验后，才替换当前战斗。[piles_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/piles_test.cpp#L32) 分别删除一条明细、重复插入明细、改变卡牌数量，检查错误快照被拒绝且原状态不变。若两条明细同时丢失，单凭这两个字段无法区分旧版消息和数据缺失。
+**试写示例**　先把新毒累加到敌人身上，再一次性消耗全部毒层。
 
-## 验证范围
+```cpp
+enemy.AddPoison(poison_added);
+enemy.TakeDamage(enemy.ConsumePoison());
+```
 
-2026-12-27 在 Windows 上以 Release 配置重新构建并运行 `tests/battle`，18 项独立测试全部通过。联机相关用例在同一进程内检查主客机战斗对象之间的数据交换，未覆盖跨设备网络传输。
+**复盘追问**　*关联提交 2026-12-13 12:56* · [b5d4e88](https://github.com/Kongshanxuanyue/card-quest/commit/b5d4e88900d2063143116d448c156b400f76cee3)<br>
+敌人已有 4 层毒，当前牌连同遗物加成还能施加 3 层。上面的写法会消耗 7 层，为什么测试期望只消耗 4 层？
+
+**Codex · 解析**　耗毒读取出牌前积累的毒层。先算出本次应施加的层数，暂时不写入敌人。消耗已有的 4 层后，若敌人仍存活，再加上新产生的 3 层。这样本次耗毒伤害与下一次毒伤可以分别核对。
+
+**验证**　[combat_log_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/combat_log_test.cpp#L28) 检查日志中的“耗毒4，敌失血4，施毒3”。本轮结束时再扣 3 点生命，毒层降至 2。参见[耗毒与施毒顺序](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L516)。
+
+### 14　双人先后结束回合，怎样避免结算两次
+
+**讨论背景**　*相关交流 2026-12-26 13:26*<br>
+双人局中两名玩家可以分别结束自己的操作。毒伤和敌方行动属于整轮结算。
+
+**试写示例**　只记录当前玩家的结束状态，接着直接结算毒伤。
+
+```cpp
+player->FinishTurn();
+impl_->enemy->TickPoison();
+```
+
+**复盘追问**　*关联提交 2026-12-26 13:44* · [b455a31](https://github.com/Kongshanxuanyue/card-quest/commit/b455a31ed2cdd38d46945b320b0c3c8cf0443e0e)<br>
+如果两名玩家各调用一次 `EndTurn()`，这两行就会运行两次。是否只要增加一个计数器，等两次调用后再扣血？
+
+**Codex · 解析**　计数器还要考虑单人战斗、队友阵亡以及重复请求。直接检查玩家状态更清楚。先结束当前玩家的操作，再遍历所有席位。只要仍有一名玩家存活且尚未结束，就先返回。所有存活玩家都结束后，再处理毒伤和敌人行动。
+
+| 操作           | 回合  | 敌人生命 | 毒层  |
+| ------------ | ---:| ----:| ---:|
+| 客机玩家施毒       | 1   | 57   | 4   |
+| 第一人结束        | 1   | 57   | 4   |
+| 第二人结束并完成整轮结算 | 2   | 53   | 3   |
+
+**验证**　[turn_order_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/turn_order_test.cpp#L19) 交换双方结束顺序后得到相同结果。若第一人结束时生命值已经变为 53，就能定位到[整轮结算的触发条件](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L554)。
+
+### 15　回合结束时，先加护盾还是先检查力量加成
+
+**讨论背景**　*相关交流 2026-12-19 10:33*<br>
+首次整合后，战斗模块补充了遗物、留盾、力量、易伤和镜子首领的效果。以下三个主题分别核对触发顺序、伤害计算和敌人意图。
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+角色有 4 点护盾，腕绳在回合结束时增加 2 点护盾，撑钟架要求护盾达到 5 点才增加 1 点力量。如果我按背包顺序处理遗物，把撑钟架排在腕绳前面，会漏掉这次加成吗？
+
+**Codex · 解析**　会。按背包顺序逐件处理，撑钟架读到的可能仍是 4。`FinishTurn()` 先计算本次增加的护盾，再用更新后的 6 点护盾检查门槛。这样两件遗物放在什么位置，角色都能获得 1 点力量。随后敌人攻击 6 点，护盾耗尽，已经获得的力量保留。
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+如果使用了“留盾”，我在新回合跳过清零后，还需要做什么？
+
+**Codex · 解析**　在 `BeginTurn()` 中清除留盾标记。举例来说，打出测试牌获得 11 点护盾，敌人攻击 6 点，下轮保留 5 点。第二轮敌人只给自己加盾，玩家没有再次使用“留盾”。到第三轮开始时，玩家护盾应回到 0。若仍为 5，说明标记多生效了一轮。
+
+**验证**　[turn_order_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/turn_order_test.cpp#L27) 检查两种结束顺序下的力量与护盾。[effects_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/effects_test.cpp#L34) 连续推进两轮，检查留盾效果。参见[回合开始与结束](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L149)。
+
+### 16　两次攻击各造成 5 点伤害，为什么易伤后合计是 14 点
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+双人测试里，甲已有 4 点力量，敌人身上还有甲施加的 2 层易伤。乙没有力量，打出一张攻击两次、每次 5 点的牌。哪些加成应该计入乙的伤害？
+
+**Codex · 解析**　力量从出牌的玩家身上读取，乙每一击的基础伤害仍为 5。易伤保存在敌人身上，两名玩家都能利用。易伤层数决定持续时间。有易伤时，每次攻击额外造成一半伤害。这里按整数计算，单次伤害为 `5 + 5 / 2 = 7`，两次共 14 点。
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+如果先把两次攻击合成 10 点再计算易伤，会差在哪里？
+
+**Codex · 解析**　合并计算会得到 `10 + 10 / 2 = 15`。每次攻击分别取整时，两次除法都会舍去小数部分。如果改用每次 6 点伤害，两种算法都会得到 18 点，测试就难以发现错误。
+
+**验证**　[effects_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/effects_test.cpp#L19) 中，测试敌人基础生命为 80，双人开局调整为 152。乙攻击后敌人剩 138 点生命，敌人行动时易伤从 2 层降为 1 层。参见[单次伤害与攻击次数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L501)。
+
+### 17　镜子首领模仿的是卡牌类型还是伤害数值
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+甲打出技能牌后，镜子的意图显示“护盾 +6”。乙接着打出攻击牌，为什么伤害没有被这 6 点护盾挡住？
+
+**Codex · 解析**　意图记录镜子准备在敌方阶段执行的动作。甲出牌后，镜子选中了行动表里的加盾动作，此时实际护盾仍为 0。乙随后出牌，镜子重新选择攻击动作。两名玩家都结束后，镜子只执行最后选中的动作。
+
+**复盘追问**　*关联提交 2026-12-19 10:45* · [2438918](https://github.com/Kongshanxuanyue/card-quest/commit/2438918c92ac51b53c53d50acf25bbb104757adb)<br>
+乙的牌攻击两次，镜子也会连续攻击两次吗？
+
+**Codex · 解析**　`ReactToCard()` 只用卡牌类型选择行动。攻击牌对应攻击，其他牌对应加盾。攻击次数和伤害不会从玩家卡牌复制。这里镜子按测试行动表发动一次攻击，每名存活玩家各承受 6 点伤害，再由各自的护盾抵挡。
+
+**代码对照**　[镜子的意图选择](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L215) · [测试敌人行动表](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/enemy_test_catalog.cpp#L14) · [effects_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/effects_test.cpp#L20)
+
+## 场景与联机
+
+### 18　同名手牌如何绑定点击事件
+
+**宋品宣 · 提问**　*2026-12-16 16:35*<br>
+现有的 `Battle` 类已经能处理出牌。接入战斗界面时，`BattleScene` 还需要承担哪些工作？
+
+**Codex · 答复**　场景负责绘制手牌、敌人意图和角色状态，并把玩家点击转成战斗操作。规则层完成结算后，场景再用最新状态刷新控件。
+
+**复盘追问**　*关联提交 2026-12-16 17:24* · [bbbb14e](https://github.com/Kongshanxuanyue/card-quest/commit/bbbb14e39d3dcaf04acd1819b193595033abf2da)<br>
+假设手牌编号为 `[7, 2, 7]`，我点击最右边的 7 号牌。如果按钮只传卡牌编号，程序怎样区分两张相同的牌？
+
+**Codex · 解析**　编号用于查询卡牌定义，下标用于确定本次操作的位置。绘制最右边的按钮时，`[this, index]` 将下标 2 按值保存在回调中。玩家点击时执行 `Act(2)`。即使创建按钮的循环已经结束，回调仍保留当时的下标。
+
+**实现细节**　[手牌绘制代码](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L372) · [Refresh](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L127)。当前按钮的点击回调结束后，场景才移除旧控件并重新绘制。
+
+### 19　战斗结束后，什么时候把生命值写回冒险进度
+
+**讨论背景**　*相关交流 2026-12-16 22:24*<br>
+地图进入战斗后，战斗场景需要把结果交还给冒险流程。玩家可能在胜负确定后停留在战斗界面查看日志。
+
+**复盘追问**　*关联提交 2026-12-16 23:35* · [c306ab5](https://github.com/Kongshanxuanyue/card-quest/commit/c306ab536d2d784d86dda4a6b51f98f6bb272d23)<br>
+我把写回生命值的代码放到“领取奖励”按钮里。如果这场是首领战，或者玩家战败，角色的生命值还能更新吗？
+
+**Codex · 解析**　这两条路径都可能绕过“领取奖励”。场景处理完一次操作后，只要 `battle_.over()` 成立，就按席位调用 `Run::SetHp()`。双人模式由主机分别写入两人的生命值。这样记录战斗结果的时机就与玩家点击哪个按钮无关。
+
+**复盘追问**　*关联提交 2026-12-16 23:35* · [c306ab5](https://github.com/Kongshanxuanyue/card-quest/commit/c306ab536d2d784d86dda4a6b51f98f6bb272d23)<br>
+既然结果已经保存到 `Run`，为什么还要给战斗场景传入 `finish_`？
+
+**Codex · 解析**　写回生命值只更新了本局数据。玩家确认离开时，`finish_(battle_.win())` 把胜负交给外层流程。普通战或精英战胜利后进入奖励页，首领战胜利或战败后进入结算页。客机等待主机继续，避免两端分别决定跳转时机。
+
+**代码对照**　[按席位写回生命值](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L165) · [确认离开战斗](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L429) · [选择后续场景](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L124)
+
+### 20　客机出牌后，双方如何得到一致的战况
+
+**宋品宣 · 提问**　*2026-12-16 22:24*<br>
+地图已经可以进入战斗。双人模式下，一方点击手牌后，另一方是怎样得到本次出牌结果的？
+
+**Codex · 答复**　客机发送手牌下标，主机检查出牌条件并结算，再发送最新战斗快照。客机等待确认，收到有效快照后更新画面。
+
+**复盘追问**　*关联提交 2026-12-26 21:58* · [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)<br>
+如果读取快照时已经解析了玩家血量，直到最后才发现弃牌堆明细缺失，界面会不会显示一半新数据、一半旧数据？
+
+**Codex · 解析**　[ApplySnapshot](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L774) 先将新数据写入临时对象，所有字段通过校验后才替换当前状态。两条明细都缺失时可按旧格式读取张数。若只收到一条，整份快照会被拒绝。弃牌堆为空时仍可发送一条内容为空的明细。
+
+**验证**　[snapshot_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/snapshot_test.cpp#L18) 检查截断消息，[piles_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/piles_test.cpp#L32) 检查单条缺失、重复发送和数量不符。拒绝消息后，原有战斗状态必须保持不变。
+
+### 21　地图已选中节点，战斗却没创建成功怎么办
+
+**讨论背景**　*相关交流 2026-12-19 23:06*<br>
+新版地图在创建战斗场景前就会锁定所选节点。接入普通战、精英战和首领战时，需要考虑创建失败后的状态。
+
+**复盘追问**　*关联提交 2026-12-23 19:06* · [3fcccb1](https://github.com/Kongshanxuanyue/card-quest/commit/3fcccb15069871404303e476e276488e8b11d8a7)<br>
+如果敌人编号无效，我让战斗场景返回空指针，再画一次地图。为什么画面恢复了，玩家仍有可能无法重新选点？
+
+**Codex · 解析**　重新绘制会再次读取 `Run` 中的选点记录。旧选择还在，地图仍会认为该节点已经锁定。在接入新版地图接口的构建中，入口先调用 `CancelFailedBattleStart()` 撤销这次选择，再创建地图场景并显示失败原因。
+
+**复盘追问**　*关联提交 2026-12-23 19:06* · [3fcccb1](https://github.com/Kongshanxuanyue/card-quest/commit/3fcccb15069871404303e476e276488e8b11d8a7)<br>
+角色生命降到 0 时也要撤销选点吗？
+
+**Codex · 解析**　开战失败时没有产生战斗结果，允许玩家重新选择。战斗已经开始后，若所有玩家阵亡，按战败进入结算。双人局只有一人阵亡时，另一名存活玩家仍可继续。
+
+**代码对照**　[开战条件检查](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L61) · [撤销选点与重建地图](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleFlow.cpp#L138) · [战斗结束条件](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L339)
+
+### 22　输入房间信息后未响应，故障发生在哪个阶段
+
+**宋品宣 · 试玩反馈**　*2026-12-22 19:29*<br>
+双人联机测试中，输入房间信息后窗口失去响应。问题发生在进入战斗之前，应当先检查哪个模块？
+
+**Codex · 答复**　先区分输入文字时卡住，还是点击加入后卡住。前者从大厅输入框排查，后者检查连接过程是否阻塞主线程。仅凭窗口未响应的现象还不能确定原因。
+
+**宋品宣 · 复测反馈**　*2026-12-23 18:09*<br>
+同机双开时，手动填写测试地址可以加入，填写房间自动显示的地址却无法连接。主机选择地址的依据是什么？
+
+**Codex · 答复**　当时版本取枚举到的第一个非回环 IPv4 地址。电脑有多张网卡时，该地址可能属于其他网络接口。同机回环连接成功，只能说明两个本机进程能够通信。跨设备测试还需要检查双方实际使用的网络。
+
+**排查结论**　输入、加入房间、进入战斗是三个不同阶段。复测中还出现过客户端能够准备、主机随后退出的情况，应与输入阶段的未响应分开记录。
+
+### 23　查看完整牌组能否同时解决战斗存档
+
+**宋品宣 · 试玩反馈**　*2026-12-23 18:24*<br>
+战斗中只能看到牌堆数量，无法确认牌组里还有哪些牌。游戏中途退出后也不能从这一场战斗继续。这两项功能需要保存的数据有什么区别？
+
+**Codex · 答复**　查看牌组时，玩家需要知道每种牌还剩几张。继续战斗还要恢复手牌位置、真实抽牌顺序、弃牌堆、随机数生成器状态和当前回合进度。联机界面接收的战况只包含展示所需的数据。
+
+**复盘追问**　*关联提交 2026-12-23 19:12* · [7143b12](https://github.com/Kongshanxuanyue/card-quest/commit/7143b12ec93cdf976ce6718fe1cd3b5ed8748fcd)<br>
+我想把同名牌放在一起显示。如果直接对抽牌堆排序，返回战斗后下一张牌还会相同吗？
+
+**Codex · 解析**　直接排序会改变牌堆中卡牌的位置。可以复制一份牌堆，对副本排序并统计数量。界面读取排序后的副本，实际抽牌继续使用原容器。
+
+**实现范围**　提交 `7143b12` 增加了[战斗牌组查看](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L284)，支持抽牌堆、弃牌堆和完整牌组。[牌堆查询函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleDeck.cpp#L7)只排序副本。这项改动没有实现中途存档。
+
+### 24　同机双开通过后，怎样验证两台电脑能够联机
+
+**宋品宣 · 提问**　*2026-12-25 23:30*<br>
+和另一名同学在两台电脑上进行局域网联机时，加入房间的一方应该填写哪个 IP 地址？
+
+**Codex · 答复**　填写创建房间的电脑在双方所连局域网中的 IPv4 地址。两人连接同一无线网络时，先核对主机无线网卡的地址。回环地址始终指向当前电脑，换到另一台电脑上输入，就会连接那台电脑自己。
+
+**宋品宣 · 提问**　*2026-12-26 11:13*<br>
+能否让 Codex 接入我当前的局域网，作为第二台电脑参加联机测试？
+
+**Codex · 答复**　当前会话可以使用本机上的程序，没有另一台已接入该局域网的独立电脑。同一台电脑启动两个进程，可以检查建房、加入和消息收发。验证跨设备连接仍要用另一台电脑实际加入。
+
+**复测要点**　两端进入同一场战斗后，先由客机出牌，核对双方显示的敌人生命值。随后让两人依次结束回合，检查第一人结束时回合数保持不变，第二人结束后双方才同时进入下一轮。
+
+### 25　双人模式的“攻击 6”会打到谁
+
+**讨论背景**　*相关交流 2026-12-26 14:43*<br>
+整合评审中需要核对敌人意图与实际受击范围。双人战斗只显示“攻击 6”时，玩家很难判断自己是否需要防御。
+
+**复盘追问**　*关联提交 2026-12-26 21:58* · [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)<br>
+如果我直接在 `IntentText()` 返回的文字前加上“全体”，除了界面还有哪些地方会改变？
+
+**Codex · 解析**　战斗快照也使用 `IntentText()`。直接改它会连同发送给客机的内容一起改变。界面可以调用 `IntentDisplay(player_count)`，仅在双人局且当前动作为攻击时补上“全体”。单人仍显示“攻击 6”，加盾、强化和待机的描述也保持原样。
+
+**复盘追问**　*关联提交 2026-12-26 21:58* · [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)<br>
+主机和客机显示相同，能否说明攻击范围已经正确？
+
+**Codex · 解析**　还要核对实际受击结果。让两名无护盾的玩家都结束回合，分别比较攻击前后的生命值。两人都应减少 6 点。只核对界面文字，无法发现实际结算只打中一人的问题。
+
+**验证**　[intent_display_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/intent_display_test.cpp#L19) 同时检查快照中的“攻击 6”、两端显示的“全体攻击 6”和两名玩家的生命值变化。参见[意图显示函数](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L257)。
+
+## 测试与复现
+
+### 26　固定种子能否回放玩家的全部操作
+
+**宋品宣 · 提问**　*2026-12-26 15:10*<br>
+同一种子复测能够重现每一局的所有操作吗？它能验证到哪一步？
+
+**Codex · 答复**　种子确定随机数生成器的初始状态。两局即使初始牌组和种子相同，只要其中一局多使用一张抽牌技能，后续手牌就可能不同。完整回放还需要相同的规则版本、初始数据和按顺序记录的操作。
+
+**复盘追问**　*关联提交 2026-12-26 13:44* · [b455a31](https://github.com/Kongshanxuanyue/card-quest/commit/b455a31ed2cdd38d46945b320b0c3c8cf0443e0e)<br>
+如果目标只是验证“查看牌组不会改变战斗”，两场战斗应当保持哪些条件相同，又该让哪个操作不同？
+
+**Codex · 解析**　两局都用相同的 12 张牌和种子 `1226`，每轮都打出第一张手牌，然后结束回合。只在其中一局反复查看牌堆。每轮在出牌前、出牌后和回合结束后比较两局快照。
+
+**验证**　[replay_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/replay_test.cpp#L8) 连续运行 8 轮，共比较 24 次。用例检验的是上述操作序列中牌堆查询对战况的影响，未记录或回放真实玩家的整局操作。
+
+### 27　非法出牌后，为什么还要核对下一手牌
+
+**讨论背景**　*相关交流 2026-12-26 13:26*<br>
+战斗核心的独立测试需要覆盖能量不足、手牌下标越界和重复结束回合等情况。
+
+**复盘追问**　*关联提交 2026-12-26 13:44* · [b455a31](https://github.com/Kongshanxuanyue/card-quest/commit/b455a31ed2cdd38d46945b320b0c3c8cf0443e0e)<br>
+能量不足时，手牌和能量都没有变化，能否据此判断出牌失败没有影响战斗？如果起手抽不到高费牌，测试怎么办？
+
+**Codex · 解析**　单看当前手牌会漏掉牌堆顺序的变化。可以用同一种子建立两场战斗，只让其中一场尝试非法操作。两局随后依次结束双方回合，再对比包含新手牌的快照。
+
+为了稳定触发能量不足的分支，测试牌组包含 5 张耗费 4 点能量的牌和 4 张其他牌。起手抽 5 张，至少有 1 张高费牌，而玩家只有 3 点能量。
+
+**验证**　[rejected_actions_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/rejected_actions_test.cpp#L9) 检查失败返回值、错误信息、当前快照和换轮后的快照。该用例与同种子复测、双人回合顺序测试一起加入独立测试工程。
+
+### 28　战斗持续一千轮，客机还需要收到全部日志吗
+
+**复盘追问**　*关联提交 2026-12-26 21:58* · [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)<br>
+主机每次同步都把开战以来的日志重新发一遍。回合越来越多，怎样控制消息大小，同时避免客机只收到半行文字？
+
+**Codex · 解析**　从最新一行向前累加每条日志及分隔符所占的字节数。再加一条就会超过 16 KiB 时停止，随后按原先的时间顺序发送选中的完整记录。这个限制只针对快照里的历史日志，主机仍保留全部记录。
+
+**复盘追问**　*关联提交 2026-12-26 21:58* · [3d03416](https://github.com/Kongshanxuanyue/card-quest/commit/3d034169f8c391984a857668bf3899a876e1e5cc)<br>
+假设客机原来看到 40 条日志，这次删掉最早一条，又加入最新一条。能否因为条数仍是 40，就认定刚才的操作没有生效？
+
+**Codex · 解析**　相同的条数可能对应不同内容。客机还要检查回合、自己的结束状态、牌堆张数和战斗结果。若只有队友刚刚出牌，日志内容会变化，客机仍应等待自己那次操作的结果。
+
+**验证**　[combat_log_test.cpp](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/combat_log_test.cpp#L55) 让两名玩家面对待机敌人连续结束 1000 轮。客机收到快照后处于第 1001 回合，日志比主机短，逐条倒序比对时与主机末尾一致。参见[日志截取](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/Battle.cpp#L761)和[客机等待与刷新](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/Classes/content/BattleScene.cpp#L199)。
+
+### 验证范围
+
+2026 年 12 月 27 日，[独立测试工程](https://github.com/Kongshanxuanyue/card-quest/blob/3d034169f8c391984a857668bf3899a876e1e5cc/tests/battle/CMakeLists.txt#L12)的 18 项 Release 测试全部通过。测试直接调用战斗核心，覆盖卡牌规则、回合推进和快照读写。窗口操作和跨设备网络连接仍需分别验证。完整接口及场景时序见[模块设计报告](https://github.com/Kongshanxuanyue/card-quest/blob/5094eef4fcc7b6604910c8449e0446d3c249ef55/docs/A%20-%20%E6%88%98%E6%96%97%E4%B8%8E%E5%8D%A1%E7%89%8C.md)。
